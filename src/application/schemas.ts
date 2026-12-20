@@ -45,7 +45,7 @@ export const RepoArtifactSchema = z.discriminatedUnion("kind", [
     kind: z.literal("openapi_spec"),
     path: z.string().min(1),
     routes: z.array(OpenApiRouteSpecSchema),
-    schemas: z.record(z.array(z.string())).optional()
+    schemas: z.record(z.string(), z.array(z.string())).optional()
   }),
   z.object({
     kind: z.literal("code_routes"),
@@ -68,7 +68,7 @@ export const RepoArtifactSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("custom"),
     path: z.string().min(1),
-    data: z.record(z.unknown())
+    data: z.record(z.string(), z.unknown())
   })
 ]);
 
@@ -104,7 +104,7 @@ export const GuardrailRuleSchema = z.object({
   description: z.string().min(1),
   severity: SeveritySchema,
   enabled: z.boolean(),
-  options: z.record(z.unknown()).optional()
+  options: z.record(z.string(), z.unknown()).optional()
 });
 
 export const GuardrailRuleSetSchema = z.object({
@@ -134,7 +134,7 @@ export const GuardrailFindingSchema = z.object({
   line: z.number().int().positive().optional(),
   symbol: z.string().optional(),
   remediation: z.string().optional(),
-  metadata: z.record(z.unknown()).optional()
+  metadata: z.record(z.string(), z.unknown()).optional()
 });
 
 export const AuditEntrySchema = z.object({
