@@ -1,0 +1,54 @@
+{
+  "repoId": "acme/polyglot-violations-service",
+  "commitSha": "2222222222222222222222222222222222222222",
+  "collectedAt": "2026-12-20T12:00:00Z",
+  "files": [
+    { "path": "src/domain/BillingEngine.ts", "language": "typescript", "linesOfCode": 140 },
+    { "path": "app/Domain/Invoicing/InvoicePolicy.php", "language": "php", "linesOfCode": 85 }
+  ],
+  "imports": [
+    { "sourceFile": "src/domain/BillingEngine.ts", "targetSpecifier": "node:fs", "line": 3, "kind": "esm" },
+    { "sourceFile": "src/domain/BillingEngine.ts", "targetSpecifier": "../infrastructure/pgPool.js", "line": 4, "kind": "esm" },
+    { "sourceFile": "app/Domain/Invoicing/InvoicePolicy.php", "targetSpecifier": "Illuminate\\Support\\Facades\\DB", "line": 7, "kind": "php-use" },
+    { "sourceFile": "app/Domain/Invoicing/InvoicePolicy.php", "targetSpecifier": "App\\Http\\Controllers\\InvoiceController", "line": 8, "kind": "php-use" }
+  ],
+  "artifacts": [
+    {
+      "kind": "openapi_spec",
+      "path": "openapi.yaml",
+      "routes": [
+        { "method": "GET", "path": "/api/v1/health" },
+        { "method": "DELETE", "path": "/api/v1/invoices/{id}" }
+      ],
+      "schemas": {
+        "InvoiceInput": ["invoiceId", "totalCents"]
+      }
+    },
+    {
+      "kind": "code_routes",
+      "path": "src/infrastructure/http/routes.ts",
+      "routes": [
+        { "method": "GET", "path": "/api/v1/health" },
+        { "method": "POST", "path": "/api/v1/invoices/finalize" }
+      ]
+    },
+    {
+      "kind": "zod_schema",
+      "path": "src/application/schemas.ts",
+      "name": "InvoiceInput",
+      "fields": ["invoiceId", "totalCents", "undocumentedDiscountCode"]
+    },
+    {
+      "kind": "timestamp_sample",
+      "path": "src/domain/BillingEngine.ts",
+      "line": 42,
+      "field": "billedAt",
+      "value": "2026-12-20T12:00:00"
+    }
+  ],
+  "metrics": {
+    "lineCoverage": 68.5,
+    "branchCoverage": 55.0,
+    "functionCoverage": 72.0
+  }
+}

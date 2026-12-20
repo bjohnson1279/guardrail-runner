@@ -1,0 +1,42 @@
+# Guardrail Runner Notes
+
+This document records the architectural assumptions behind each declarative rule pack and the known limitations of SARIF 2.1.0 output.
+
+## Architectural Guarantees
+
+- **Zero I/O inside `src/domain/`**: All domain value objects, evaluators, and SHA-256 hashing (`src/domain/utils/sha256.ts`) are implemented in pure TypeScript with zero `node:*`, filesystem, HTTP, database, or child-process imports.
+- **Deterministic IDs & Digests**:
+  - `policyDigest` is a 64-character lowercase SHA-256 hex digest of the canonical JSON (recursively sorted keys) of the effective `GuardrailRuleSet`.
+  - `findingId` is a 16-character SHA-256 prefix derived from the rule ID, normalized file path, line number (when available), and offending symbol/value.
+  - `reportId` is a 64-character SHA-256 hex digest of `{ repoId, commitSha, collectedAt, policyDigest, findings, suppressedFindings }`.
+  - Findings are deterministically ordered by `(severityRank DESC, ruleId ASC, filePath ASC, line ASC, findingId ASC)`.
+
+## Rule-Pack Assumptions
+
+### 1. `DDD_BOUNDARIES` (`DDD-001`, `DDD-002`)
+- **Domain path detection**: Files are classified as domain-layer modules when their normalized POSIX path matches `src/domain/`, `app/domain/`, `modules/<name>/domain/`, or `packages/<name>/src/domain/` (case-insensitive to cover PHP/Laravel `app/Domain/` and `src/Domain/` conventions).
+- **Specifier matching**:
+  - `DDD-001` flags direct imports of Node.js I/O/network/process modules (`fs`, `node:fs`, `http`, `child_process`, etc.), common HTTP/DB libraries (`fastify`, `express`, `axios`, `pg`, `prisma`, `typeorm`, etc.), and PHP/Laravel I/O/DB/HTTP namespaces (`Illuminate\Support\Facades\DB`, `Illuminate\Http\*`, `GuzzleHttp\*`, `PDO`, `Doctrine\DBAL\*`, etc.).
+  - `DDD-002` flags relative or namespace imports pointing to outer layers (`infrastructure`, `application`, `http`, `controllers`, `adapters`, `App\Infrastructure\*`, `App\Http\*`, etc.).
+- **Static extraction caveat (CLI directory mode)**: The lightweight CLI directory scanner extracts ESM `import`/`export ... from`, CommonJS `require(...)`, and PHP `use ...;` statements using line-oriented regexes. Multi-line `import` statements, dynamic template-literal `import()`, and re-exported barrel aliases should be pre-collected via an AST extractor into a JSON manifest when 100% static precision is required.
+
+### 2. `OPENAPI_SCHEMA_DRIFT` (`SCHEMA-001`, `SCHEMA-002`, `SCHEMA-003`)
+- **Pre-collected contract artifacts**: Because `src/domain/` performs no YAML/TypeScript AST parsing, callers supply normalized `openapi_spec`, `code_routes`, and `zod_schema` artifacts in `RepoSnapshot.artifacts`.
+- **Route normalization**: Express/Fastify `:param` segments are normalized to OpenAPI `{param}` syntax and trailing slashes are stripped before comparing `METHOD /path` keys.
+- **Schema comparison**: `SCHEMA-003` compares top-level field name sets between named `zod_schema` artifacts and `openapi_spec.schemas[name]`. Nested property types, nullability, and JSON Schema `oneOf`/`anyOf` refinements are intentionally outside the v1 field-set comparison.
+
+### 3. `TEST_COVERAGE_FLOORS` (`COV-001`, `COV-002`, `COV-003`)
+- Evaluates `snapshot.metrics` (`lineCoverage`, `branchCoverage`, `functionCoverage`) against numeric thresholds in `[0, 100]` (defaults: 80% lines, 70% branches, 80% functions).
+- If `snapshot.metrics` is omitted, coverage rules produce zero findings rather than failing closed; enforce presence at the CI collector layer if coverage artifacts are mandatory.
+- Out-of-range thresholds (`< 0` or `> 100`) raise `PolicyInvariantError` (HTTP `422`).
+
+### 4. `OFFSET_ISO_GUARD` (`TIME-001`)
+- `RepoSnapshot.collectedAt` is strictly validated to require an explicit UTC designator (`Z`) or numeric offset (`±HH:MM`); offset-less timestamps are rejected with `ValidationError` (HTTP `400`).
+- `TIME-001` flags offset-less ISO-8601 timestamps in `timestamp_sample` artifacts and (when `files[].content` is included) inline ISO-8601 datetime literals.
+
+## SARIF 2.1.0 Output Limitations
+
+- **Single-line regions only**: Findings currently emit `physicalLocation.region.startLine` when a line number is present, without column offsets (`startColumn`/`endColumn`) or code snippets.
+- **Synthetic metric locations**: Repository-wide metrics findings (e.g., `COV-001` at `metrics/coverage`) use a logical URI rather than a tracked source file path; some code-scanning UIs (such as GitHub Code Scanning) may group synthetic URIs separately from PR diff annotations.
+- **Suppressed findings**: Allowlisted findings are recorded in `AuditReport.suppressedFindings` and `AuditReport.auditTrail`, but are omitted from `runs[0].results` in SARIF output (rather than emitted with SARIF `suppressions[]`).
+- **Rule help URIs**: Built-in rules populate `shortDescription`, `fullDescription`, and `properties.pack`, but do not yet link to per-rule hosted documentation URLs.

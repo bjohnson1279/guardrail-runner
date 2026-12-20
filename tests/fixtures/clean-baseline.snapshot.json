@@ -1,0 +1,54 @@
+{
+  "repoId": "acme/clean-ledger-service",
+  "commitSha": "1111111111111111111111111111111111111111",
+  "collectedAt": "2026-12-20T12:00:00Z",
+  "files": [
+    { "path": "src/domain/LedgerEntry.ts", "language": "typescript", "linesOfCode": 95 },
+    { "path": "src/application/PostEntryUseCase.ts", "language": "typescript", "linesOfCode": 64 },
+    { "path": "src/infrastructure/http/app.ts", "language": "typescript", "linesOfCode": 110 }
+  ],
+  "imports": [
+    { "sourceFile": "src/domain/LedgerEntry.ts", "targetSpecifier": "./Money.js", "line": 1, "kind": "esm" },
+    { "sourceFile": "src/application/PostEntryUseCase.ts", "targetSpecifier": "../domain/LedgerEntry.js", "line": 1, "kind": "esm" },
+    { "sourceFile": "src/infrastructure/http/app.ts", "targetSpecifier": "fastify", "line": 1, "kind": "esm" }
+  ],
+  "artifacts": [
+    {
+      "kind": "openapi_spec",
+      "path": "docs/openapi.yaml",
+      "routes": [
+        { "method": "GET", "path": "/api/v1/health" },
+        { "method": "POST", "path": "/api/v1/entries/{accountId}", "requestSchema": "CreateEntryInput" }
+      ],
+      "schemas": {
+        "CreateEntryInput": ["accountId", "amountCents", "currency", "postedAt"]
+      }
+    },
+    {
+      "kind": "code_routes",
+      "path": "src/infrastructure/http/app.ts",
+      "routes": [
+        { "method": "GET", "path": "/api/v1/health" },
+        { "method": "POST", "path": "/api/v1/entries/:accountId", "requestSchema": "CreateEntryInput" }
+      ]
+    },
+    {
+      "kind": "zod_schema",
+      "path": "src/application/schemas.ts",
+      "name": "CreateEntryInput",
+      "fields": ["accountId", "amountCents", "currency", "postedAt"]
+    },
+    {
+      "kind": "timestamp_sample",
+      "path": "tests/fixtures/entry.json",
+      "line": 8,
+      "field": "postedAt",
+      "value": "2026-12-20T12:00:00Z"
+    }
+  ],
+  "metrics": {
+    "lineCoverage": 94.5,
+    "branchCoverage": 88.0,
+    "functionCoverage": 96.0
+  }
+}
