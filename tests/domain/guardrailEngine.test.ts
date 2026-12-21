@@ -286,6 +286,33 @@ describe("GuardrailEngine", () => {
     expect(diff.regressionDetected).toBe(true);
   });
 
+  it("treats a finding whose line moved as unchanged, but counts an added duplicate as new", () => {
+    const engine = new GuardrailEngine();
+    const ruleSet = getBuiltInRuleSet("ddd-strict");
+
+    const baseline = engine.evaluate(
+      makeCleanSnapshot({
+        imports: [{ sourceFile: "src/domain/A.ts", targetSpecifier: "node:fs", line: 1 }]
+      }),
+      ruleSet
+    );
+    const current = engine.evaluate(
+      makeCleanSnapshot({
+        imports: [
+          { sourceFile: "src/domain/A.ts", targetSpecifier: "node:fs", line: 5 },
+          { sourceFile: "src/domain/A.ts", targetSpecifier: "node:fs", line: 9 }
+        ]
+      }),
+      ruleSet
+    );
+    const diff = engine.diff(baseline, current);
+
+    expect(diff.unchangedFindings.map((f) => f.line)).toEqual([5]);
+    expect(diff.newFindings.map((f) => f.line)).toEqual([9]);
+    expect(diff.resolvedFindings).toHaveLength(0);
+    expect(engine.diff(baseline, current)).toEqual(diff);
+  });
+
   it("evaluates coverage floors and offset-less ISO timestamps", () => {
     const engine = new GuardrailEngine();
     const ruleSet = getBuiltInRuleSet("quality-gates");

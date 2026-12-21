@@ -1,4 +1,9 @@
-import type { AuditReport, GuardrailRuleSet, Severity } from "../../domain/index.js";
+import type {
+  AuditDiffReport,
+  AuditReport,
+  GuardrailRuleSet,
+  Severity
+} from "../../domain/index.js";
 
 export interface SarifLog {
   $schema: string;
@@ -41,6 +46,7 @@ export interface SarifLog {
       partialFingerprints: {
         guardrailFindingId: string;
       };
+      baselineState?: "new" | "unchanged";
     }>;
   }>;
 }
@@ -56,7 +62,16 @@ function mapSeverityToSarifLevel(severity: Severity): "error" | "warning" | "not
   }
 }
 
-export function toSarifReport(report: AuditReport, ruleSet: GuardrailRuleSet): SarifLog {
+/**
+ * @param baselineDiff when given, each result carries SARIF `baselineState`
+ *   ("new" or "unchanged") relative to the baseline report.
+ */
+export function toSarifReport(
+  report: AuditReport,
+  ruleSet: GuardrailRuleSet,
+  baselineDiff?: AuditDiffReport
+): SarifLog {
+  const newIds = baselineDiff ? new Set(baselineDiff.newFindings.map((f) => f.findingId)) : undefined;
   return {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -102,7 +117,10 @@ export function toSarifReport(report: AuditReport, ruleSet: GuardrailRuleSet): S
           ],
           partialFingerprints: {
             guardrailFindingId: finding.findingId
-          }
+          },
+          ...(newIds
+            ? { baselineState: newIds.has(finding.findingId) ? ("new" as const) : ("unchanged" as const) }
+            : {})
         }))
       }
     ]

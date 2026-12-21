@@ -1,89 +1,308 @@
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { RunGuardrailAuditUseCase } from "../../application/index.js";
-import { getBuiltInRuleSet, type AuditReport } from "../../domain/index.js";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  AuditReportSchema,
+  RunGuardrailAuditUseCase,
+  resolvePolicyConfig
+} from "../../application/index.js";
+import {
+  GuardrailEngine,
+  getBuiltInRuleSet,
+  type AuditDiffReport,
+  type AuditReport,
+  type GuardrailRuleSet,
+  type RepoSnapshot,
+  type Severity
+} from "../../domain/index.js";
+import { findCoverageFile, readCoverageFile } from "./coverageReader.js";
+import { readGitHeadSha } from "./gitHead.js";
 import { toSarifReport } from "./sarifFormatter.js";
 import {
   collectSnapshotFromDirectory,
   loadSnapshotFromManifest
 } from "./snapshotCollector.js";
 
+export const DEFAULT_POLICY_FILE = "guardrail.config.json";
+
+const SEVERITY_RANK: Record<Severity, number> = { ERROR: 3, WARN: 2, INFO: 1 };
+
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }
 
-export function formatTextSummary(report: AuditReport): string {
+export const HELP_TEXT = `Usage: guardrail-runner [options]
+
+Input (one of):
+  --repo <dir>             Scan a local directory (default: .)
+  --manifest <file>        Evaluate a pre-collected RepoSnapshot JSON file
+
+Policy:
+  --ruleset <id>           Built-in ruleset: standard, ddd-strict, api-contract,
+                           quality-gates (default: standard). With --config, the
+                           ruleset the policy extends unless it sets "extends".
+  --config <file>          Policy file. In --repo mode, ${DEFAULT_POLICY_FILE}
+                           at the repo root is used when present.
+  --fail-on <severity>     Lowest severity that fails the run: ERROR, WARN, INFO
+
+Coverage:
+  --coverage <file>        Coverage report: Istanbul coverage-summary.json,
+                           lcov.info, or clover.xml. In --repo mode, coverage/
+                           and build/logs/ are searched when omitted.
+  --require-coverage       Exit 2 when coverage rules are active but no
+                           coverage data was found (default: rules are skipped)
+
+Baseline:
+  --baseline <file>        JSON report from an earlier run (--format json).
+                           Only findings not in the baseline fail the run.
+
+Snapshot metadata:
+  --repo-id <id>           Repository ID (default: directory name)
+  --commit-sha <sha>       Commit SHA (default: read from .git in --repo mode)
+  --collected-at <iso>     Offset-aware timestamp (default: now)
+  --scan-content           Include file contents (enables inline TIME-001 checks)
+
+Output:
+  --format <fmt>           text (default), json, or sarif
+  --sarif                  Same as --format sarif
+  --out <file>             Write output to a file instead of stdout
+  -h, --help               Show this help
+
+Exit codes: 0 passed, 1 policy failed, 2 usage or input error.
+`;
+
+interface CliContext {
+  policySource: string;
+  coverageSource?: string;
+}
+
+function formatFindingLine(f: AuditReport["findings"][number]): string {
+  const loc = f.line ? `${f.filePath}:${f.line}` : f.filePath;
+  return `  [${f.severity}] ${f.ruleId} (${f.findingId}) ${loc} — ${f.message}`;
+}
+
+export function formatTextSummary(
+  report: AuditReport,
+  context?: CliContext,
+  baseline?: { diff: AuditDiffReport; passed: boolean }
+): string {
+  const passed = baseline ? baseline.passed : report.summary.passed;
   const lines: string[] = [
     `Guardrail Audit Summary (${report.repoId})`,
-    `Status: ${report.summary.passed ? "PASSED" : "FAILED"}`,
+    `Status: ${passed ? "PASSED" : "FAILED"}${baseline ? " (against baseline)" : ""}`,
     `Report ID: ${report.reportId}`,
     `Policy Digest: ${report.policyDigest}`,
-    `RuleSet: ${report.ruleSetId}@${report.ruleSetVersion}`,
-    `Findings: ${report.summary.totalFindings} (ERROR: ${report.summary.errorCount}, WARN: ${report.summary.warnCount}, INFO: ${report.summary.infoCount}, Suppressed: ${report.summary.suppressedCount})`
+    `RuleSet: ${report.ruleSetId}@${report.ruleSetVersion}`
   ];
+  if (context) {
+    lines.push(`Policy Source: ${context.policySource}`);
+    lines.push(`Coverage Source: ${context.coverageSource ?? "none"}`);
+  }
+  lines.push(
+    `Findings: ${report.summary.totalFindings} (ERROR: ${report.summary.errorCount}, WARN: ${report.summary.warnCount}, INFO: ${report.summary.infoCount}, Suppressed: ${report.summary.suppressedCount})`
+  );
 
-  if (report.findings.length > 0) {
-    lines.push("", "Active Findings:");
-    for (const f of report.findings) {
-      const loc = f.line ? `${f.filePath}:${f.line}` : f.filePath;
-      lines.push(`  [${f.severity}] ${f.ruleId} (${f.findingId}) ${loc} — ${f.message}`);
+  if (baseline) {
+    const s = baseline.diff.summary;
+    lines.push(
+      `Baseline: ${s.newCount} new (ERROR: ${s.newErrorCount}, WARN: ${s.newWarnCount}, INFO: ${s.newInfoCount}), ${s.unchangedCount} unchanged, ${s.resolvedCount} resolved`
+    );
+    if (baseline.diff.newFindings.length > 0) {
+      lines.push("", "New Findings:");
+      for (const f of baseline.diff.newFindings) lines.push(formatFindingLine(f));
     }
+    if (baseline.diff.resolvedFindings.length > 0) {
+      lines.push("", "Resolved Since Baseline:");
+      for (const f of baseline.diff.resolvedFindings) lines.push(formatFindingLine(f));
+    }
+  } else if (report.findings.length > 0) {
+    lines.push("", "Active Findings:");
+    for (const f of report.findings) lines.push(formatFindingLine(f));
   }
 
   return `${lines.join("\n")}\n`;
 }
 
+export class CliUsageError extends Error {}
+
 interface ParsedArgs {
+  help: boolean;
   repo?: string;
   manifest?: string;
-  ruleSetId: string;
+  ruleSetId?: string;
+  config?: string;
+  failOn?: Severity;
+  coverage?: string;
+  requireCoverage: boolean;
+  baseline?: string;
   repoId?: string;
+  commitSha?: string;
   collectedAt?: string;
   format: "text" | "json" | "sarif";
   out?: string;
   includeContent: boolean;
 }
 
-function parseArgs(argv: readonly string[]): ParsedArgs {
+const VALUE_FLAGS = new Set([
+  "--repo",
+  "--manifest",
+  "--ruleset",
+  "--config",
+  "--fail-on",
+  "--coverage",
+  "--baseline",
+  "--repo-id",
+  "--commit-sha",
+  "--collected-at",
+  "--format",
+  "--out"
+]);
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
   const parsed: ParsedArgs = {
-    ruleSetId: "standard",
+    help: false,
     format: "text",
-    includeContent: false
+    includeContent: false,
+    requireCoverage: false
   };
 
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const next = argv[i + 1];
-    if (arg === "--repo" && next) {
-      parsed.repo = next;
-      i++;
-    } else if (arg === "--manifest" && next) {
-      parsed.manifest = next;
-      i++;
-    } else if (arg === "--ruleset" && next) {
-      parsed.ruleSetId = next;
-      i++;
-    } else if (arg === "--repo-id" && next) {
-      parsed.repoId = next;
-      i++;
-    } else if (arg === "--collected-at" && next) {
-      parsed.collectedAt = next;
-      i++;
-    } else if (arg === "--sarif") {
+    const arg = argv[i] ?? "";
+    if (arg === "-h" || arg === "--help") {
+      parsed.help = true;
+      continue;
+    }
+    if (arg === "--sarif") {
       parsed.format = "sarif";
-    } else if (arg === "--format" && (next === "text" || next === "json" || next === "sarif")) {
-      parsed.format = next;
-      i++;
-    } else if (arg === "--out" && next) {
-      parsed.out = next;
-      i++;
-    } else if (arg === "--scan-content") {
+      continue;
+    }
+    if (arg === "--scan-content") {
       parsed.includeContent = true;
+      continue;
+    }
+    if (arg === "--require-coverage") {
+      parsed.requireCoverage = true;
+      continue;
+    }
+    if (!VALUE_FLAGS.has(arg)) {
+      throw new CliUsageError(`Unknown option "${arg}". Run with --help for usage.`);
+    }
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) {
+      throw new CliUsageError(`Option ${arg} needs a value.`);
+    }
+    i++;
+
+    switch (arg) {
+      case "--repo":
+        parsed.repo = value;
+        break;
+      case "--manifest":
+        parsed.manifest = value;
+        break;
+      case "--ruleset":
+        parsed.ruleSetId = value;
+        break;
+      case "--config":
+        parsed.config = value;
+        break;
+      case "--fail-on": {
+        const sev = value.toUpperCase();
+        if (sev !== "ERROR" && sev !== "WARN" && sev !== "INFO") {
+          throw new CliUsageError(`--fail-on must be ERROR, WARN or INFO (got "${value}").`);
+        }
+        parsed.failOn = sev;
+        break;
+      }
+      case "--coverage":
+        parsed.coverage = value;
+        break;
+      case "--baseline":
+        parsed.baseline = value;
+        break;
+      case "--repo-id":
+        parsed.repoId = value;
+        break;
+      case "--commit-sha":
+        parsed.commitSha = value;
+        break;
+      case "--collected-at":
+        parsed.collectedAt = value;
+        break;
+      case "--format":
+        if (value !== "text" && value !== "json" && value !== "sarif") {
+          throw new CliUsageError(`--format must be text, json or sarif (got "${value}").`);
+        }
+        parsed.format = value;
+        break;
+      case "--out":
+        parsed.out = value;
+        break;
     }
   }
 
+  if (parsed.repo && parsed.manifest) {
+    throw new CliUsageError("Use either --repo or --manifest, not both.");
+  }
   return parsed;
+}
+
+function readJsonFile(filePath: string, label: string): unknown {
+  if (!existsSync(filePath)) {
+    throw new CliUsageError(`${label} file not found: ${filePath}`);
+  }
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new CliUsageError(`${label} file is not valid JSON (${filePath}): ${reason}`);
+  }
+}
+
+function loadRuleSet(args: ParsedArgs, repoRoot?: string): { ruleSet: GuardrailRuleSet; source: string } {
+  let configPath = args.config ? resolve(args.config) : undefined;
+  if (!configPath && repoRoot) {
+    const candidate = join(repoRoot, DEFAULT_POLICY_FILE);
+    if (existsSync(candidate)) configPath = candidate;
+  }
+
+  let ruleSet: GuardrailRuleSet;
+  let source: string;
+  if (configPath) {
+    ruleSet = resolvePolicyConfig(readJsonFile(configPath, "Policy"), args.ruleSetId ?? "standard");
+    source = configPath;
+  } else {
+    ruleSet = getBuiltInRuleSet(args.ruleSetId ?? "standard");
+    source = `built-in:${ruleSet.id}`;
+  }
+
+  if (args.failOn) {
+    ruleSet = { ...ruleSet, failOnSeverity: args.failOn };
+  }
+  return { ruleSet, source };
+}
+
+function coverageRulesActive(ruleSet: GuardrailRuleSet): boolean {
+  return (
+    ruleSet.packs.includes("TEST_COVERAGE_FLOORS") &&
+    ruleSet.rules.some((r) => r.pack === "TEST_COVERAGE_FLOORS" && r.enabled)
+  );
+}
+
+function loadBaseline(filePath: string): AuditReport {
+  const raw = readJsonFile(filePath, "Baseline");
+  // Accept either a bare report or the { report, baselineDiff } envelope this CLI
+  // writes with --format json --baseline, so a run's output can seed the next.
+  const candidate =
+    raw && typeof raw === "object" && "report" in raw ? (raw as { report: unknown }).report : raw;
+  const parsed = AuditReportSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new CliUsageError(
+      `Baseline file is not a guardrail audit report (${filePath})${first ? `: ${first.path.join(".")} ${first.message}` : ""}.`
+    );
+  }
+  return parsed.data;
 }
 
 export async function runCli(
@@ -95,25 +314,72 @@ export async function runCli(
 ): Promise<number> {
   try {
     const args = parseArgs(argv);
-    const snapshot = args.manifest
-      ? loadSnapshotFromManifest(resolve(args.manifest))
-      : collectSnapshotFromDirectory(resolve(args.repo ?? "."), {
-          repoId: args.repoId,
-          collectedAt: args.collectedAt,
-          includeContent: args.includeContent
-        });
+    if (args.help) {
+      io.stdout(HELP_TEXT);
+      return 0;
+    }
 
-    const ruleSet = getBuiltInRuleSet(args.ruleSetId);
-    const useCase = new RunGuardrailAuditUseCase();
-    const report = useCase.execute({ snapshot, ruleSet });
+    const repoRoot = args.manifest ? undefined : resolve(args.repo ?? ".");
+    const { ruleSet, source: policySource } = loadRuleSet(args, repoRoot);
+
+    let snapshot: RepoSnapshot;
+    if (args.manifest) {
+      snapshot = loadSnapshotFromManifest(resolve(args.manifest));
+      if (args.commitSha) snapshot = { ...snapshot, commitSha: args.commitSha };
+    } else {
+      const root = repoRoot ?? resolve(".");
+      snapshot = collectSnapshotFromDirectory(root, {
+        repoId: args.repoId,
+        commitSha: args.commitSha ?? readGitHeadSha(root),
+        collectedAt: args.collectedAt,
+        includeContent: args.includeContent
+      });
+    }
+
+    const coveragePath = args.coverage
+      ? resolve(args.coverage)
+      : repoRoot
+        ? findCoverageFile(repoRoot)
+        : undefined;
+    let coverageSource: string | undefined;
+    if (coveragePath) {
+      if (!existsSync(coveragePath)) {
+        throw new CliUsageError(`Coverage file not found: ${coveragePath}`);
+      }
+      const coverage = readCoverageFile(coveragePath);
+      snapshot = { ...snapshot, metrics: { ...snapshot.metrics, ...coverage.metrics } };
+      coverageSource = `${coverage.format}:${coveragePath}`;
+    } else if (snapshot.metrics) {
+      coverageSource = "manifest";
+    }
+
+    if (args.requireCoverage && coverageRulesActive(ruleSet) && !snapshot.metrics) {
+      throw new CliUsageError(
+        "Coverage rules are active but no coverage data was found. Pass --coverage <file> or generate coverage/coverage-summary.json, coverage/lcov.info or clover.xml first."
+      );
+    }
+
+    const report = new RunGuardrailAuditUseCase().execute({ snapshot, ruleSet });
+
+    let baseline: { diff: AuditDiffReport; passed: boolean } | undefined;
+    if (args.baseline) {
+      const baselineReport = loadBaseline(resolve(args.baseline));
+      const diff = new GuardrailEngine().diff(baselineReport, report);
+      const threshold = SEVERITY_RANK[ruleSet.failOnSeverity ?? "ERROR"];
+      const passed = !diff.newFindings.some((f) => SEVERITY_RANK[f.severity] >= threshold);
+      baseline = { diff, passed };
+    }
 
     let output: string;
     if (args.format === "sarif") {
-      output = `${JSON.stringify(toSarifReport(report, ruleSet), null, 2)}\n`;
+      output = `${JSON.stringify(toSarifReport(report, ruleSet, baseline?.diff), null, 2)}\n`;
     } else if (args.format === "json") {
-      output = `${JSON.stringify(report, null, 2)}\n`;
+      const payload = baseline
+        ? { passed: baseline.passed, report, baselineDiff: baseline.diff }
+        : report;
+      output = `${JSON.stringify(payload, null, 2)}\n`;
     } else {
-      output = formatTextSummary(report);
+      output = formatTextSummary(report, { policySource, coverageSource }, baseline);
     }
 
     if (args.out) {
@@ -122,10 +388,15 @@ export async function runCli(
       io.stdout(output);
     }
 
-    return report.summary.passed ? 0 : 1;
+    const passed = baseline ? baseline.passed : report.summary.passed;
+    return passed ? 0 : 1;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    io.stderr(`guardrail-runner error: ${message}\n`);
+    const details =
+      err && typeof err === "object" && "details" in err && (err as { details?: unknown }).details
+        ? ` ${JSON.stringify((err as { details: unknown }).details)}`
+        : "";
+    io.stderr(`guardrail-runner error: ${message}${details}\n`);
     return 2;
   }
 }
