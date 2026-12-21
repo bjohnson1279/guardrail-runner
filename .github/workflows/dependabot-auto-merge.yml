@@ -1,0 +1,79 @@
+name: Dependabot Auto-Merge & Auto-Update
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: Enable auto-merge for Dependabot PRs
+    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Enable GitHub auto-merge (squash)
+        env:
+          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+          PR_URL: "${{ github.event.pull_request.html_url }}"
+        run: |
+          gh pr merge --auto --squash "$PR_URL"
+
+  auto-update:
+    name: Update open Dependabot PRs on push to main
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update or rebase open Dependabot pull requests
+        env:
+          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+          GH_REPO: "${{ github.repository }}"
+        run: |
+          prs=$(gh pr list \
+            --repo "$GH_REPO" \
+            --author "app/dependabot" \
+            --state open \
+            --json number,mergeStateStatus \
+            --jq '.[] | "\(.number) \(.mergeStateStatus)"')
+
+          if [ -z "$prs" ]; then
+            echo "No open Dependabot pull requests found."
+            exit 0
+          fi
+
+          while read -r pr_number merge_state; do
+            echo "Checking Dependabot PR #$pr_number (mergeStateStatus=$merge_state)"
+            if [ "$merge_state" = "CLEAN" ]; then
+              echo "PR #$pr_number is already up to date."
+              continue
+            fi
+
+            if [ "$merge_state" = "BEHIND" ] || [ "$merge_state" = "UNKNOWN" ]; then
+              if gh pr update-branch "$pr_number" --repo "$GH_REPO"; then
+                echo "Updated branch for PR #$pr_number."
+                continue
+              fi
+              echo "Direct branch update failed for PR #$pr_number; requesting @dependabot rebase."
+            fi
+
+            last_comment=$(gh pr view "$pr_number" --repo "$GH_REPO" --json comments --jq '.comments[-1].body // ""')
+            if [ "$last_comment" = "@dependabot rebase" ]; then
+              echo "PR #$pr_number already has a pending @dependabot rebase comment; skipping."
+              continue
+            fi
+
+            gh pr comment "$pr_number" --repo "$GH_REPO" --body "@dependabot rebase"
+            echo "Requested @dependabot rebase for PR #$pr_number."
+          done <<< "$prs"
