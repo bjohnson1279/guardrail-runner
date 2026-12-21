@@ -1,79 +1,129 @@
 name: Dependabot Auto-Merge & Auto-Update
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   push:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.workflow_run.id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   auto-merge:
-    name: Enable auto-merge for Dependabot PRs
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
+    name: Auto-merge Dependabot PR after CI passes
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-      - name: Enable GitHub auto-merge (squash)
+      - name: Verify all checks passed and merge Dependabot PR
         env:
-          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
-          PR_URL: "${{ github.event.pull_request.html_url }}"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          gh pr merge --auto --squash "$PR_URL"
+          set -euo pipefail
 
-  auto-update:
-    name: Update open Dependabot PRs on push to main
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Update or rebase open Dependabot pull requests
-        env:
-          GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
-          GH_REPO: "${{ github.repository }}"
-        run: |
-          prs=$(gh pr list \
-            --repo "$GH_REPO" \
-            --author "app/dependabot" \
+          PR_JSON=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
             --state open \
-            --json number,mergeStateStatus \
-            --jq '.[] | "\(.number) \(.mergeStateStatus)"')
+            --base "$DEFAULT_BRANCH" \
+            --author "app/dependabot" \
+            --json number,url,headRefOid,isDraft \
+            --jq "map(select(.headRefOid == \"$HEAD_SHA\")) | .[0] // empty")
 
-          if [ -z "$prs" ]; then
-            echo "No open Dependabot pull requests found."
+          if [ -z "$PR_JSON" ]; then
+            echo "No open Dependabot PR found for commit $HEAD_SHA (already merged or not a Dependabot PR)."
             exit 0
           fi
 
-          while read -r pr_number merge_state; do
-            echo "Checking Dependabot PR #$pr_number (mergeStateStatus=$merge_state)"
-            if [ "$merge_state" = "CLEAN" ]; then
-              echo "PR #$pr_number is already up to date."
+          IS_DRAFT=$(echo "$PR_JSON" | jq -r '.isDraft')
+          PR_URL=$(echo "$PR_JSON" | jq -r '.url')
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "PR $PR_URL is a draft; skipping merge."
+            exit 0
+          fi
+
+          CHECK_RUNS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" --paginate)
+          TOTAL_CHECKS=$(echo "$CHECK_RUNS" | jq -s '[.[].check_runs[]] | length')
+          FAILING_OR_PENDING=$(echo "$CHECK_RUNS" | jq -s '[.[].check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped"))] | length')
+
+          if [ "$TOTAL_CHECKS" -eq 0 ] || [ "$FAILING_OR_PENDING" -gt 0 ]; then
+            echo "Checks not all green yet (total=$TOTAL_CHECKS, failing_or_pending=$FAILING_OR_PENDING); skipping merge."
+            exit 0
+          fi
+
+          STATUS_JSON=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/status")
+          STATUS_COUNT=$(echo "$STATUS_JSON" | jq '.total_count')
+          STATUS_STATE=$(echo "$STATUS_JSON" | jq -r '.state')
+
+          if [ "$STATUS_COUNT" -gt 0 ] && [ "$STATUS_STATE" != "success" ]; then
+            echo "Commit statuses not green (state=$STATUS_STATE); skipping merge."
+            exit 0
+          fi
+
+          gh pr merge --auto --squash "$PR_URL" || gh pr merge --squash "$PR_URL"
+
+  auto-update:
+    name: Update open Dependabot PRs on push to main
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Rebase behind Dependabot pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          PRS=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --base "$DEFAULT_BRANCH" \
+            --author "app/dependabot" \
+            --json number,headRefOid)
+
+          COUNT=$(echo "$PRS" | jq 'length')
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No open Dependabot pull requests targeting $DEFAULT_BRANCH."
+            exit 0
+          fi
+
+          echo "$PRS" | jq -c '.[]' | while read -r pr; do
+            PR_NUMBER=$(echo "$pr" | jq -r '.number')
+            HEAD_SHA=$(echo "$pr" | jq -r '.headRefOid')
+
+            BEHIND_BY=$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$HEAD_SHA" --jq '.behind_by')
+            if [ "$BEHIND_BY" -eq 0 ]; then
+              echo "PR #$PR_NUMBER is already up to date with $DEFAULT_BRANCH."
               continue
             fi
 
-            if [ "$merge_state" = "BEHIND" ] || [ "$merge_state" = "UNKNOWN" ]; then
-              if gh pr update-branch "$pr_number" --repo "$GH_REPO"; then
-                echo "Updated branch for PR #$pr_number."
-                continue
-              fi
-              echo "Direct branch update failed for PR #$pr_number; requesting @dependabot rebase."
-            fi
-
-            last_comment=$(gh pr view "$pr_number" --repo "$GH_REPO" --json comments --jq '.comments[-1].body // ""')
-            if [ "$last_comment" = "@dependabot rebase" ]; then
-              echo "PR #$pr_number already has a pending @dependabot rebase comment; skipping."
+            LAST_COMMENT=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments[-1].body // ""' | tr -d '\r' | xargs)
+            if [ "$LAST_COMMENT" = "@dependabot rebase" ]; then
+              echo "PR #$PR_NUMBER already has a pending @dependabot rebase comment; skipping."
               continue
             fi
 
-            gh pr comment "$pr_number" --repo "$GH_REPO" --body "@dependabot rebase"
-            echo "Requested @dependabot rebase for PR #$pr_number."
-          done <<< "$prs"
+            echo "PR #$PR_NUMBER is behind $DEFAULT_BRANCH by $BEHIND_BY commit(s); requesting @dependabot rebase."
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "@dependabot rebase"
+          done
