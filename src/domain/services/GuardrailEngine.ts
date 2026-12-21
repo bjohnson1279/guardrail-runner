@@ -279,18 +279,39 @@ export class GuardrailEngine {
     const unchangedFindings: GuardrailFinding[] = [];
     const resolvedFindings: GuardrailFinding[] = [];
 
+    const unmatchedCurrent: GuardrailFinding[] = [];
     for (const [id, finding] of currentMap.entries()) {
       if (baselineMap.has(id)) {
+        unchangedFindings.push(finding);
+      } else {
+        unmatchedCurrent.push(finding);
+      }
+    }
+
+    // Second pass: findingIds include the line number, so a finding whose line
+    // moved (code added above it) would otherwise show up as resolved + new.
+    // Pair leftovers that share rule, file and symbol, ignoring the line.
+    const locationKey = (f: GuardrailFinding): string =>
+      canonicalJson({ ruleId: f.ruleId, filePath: f.filePath, symbol: f.symbol ?? null });
+    const unmatchedBaseline = new Map<string, GuardrailFinding[]>();
+    for (const finding of [...baselineMap.values()].sort(compareFindings)) {
+      if (currentMap.has(finding.findingId)) continue;
+      const key = locationKey(finding);
+      const bucket = unmatchedBaseline.get(key) ?? [];
+      bucket.push(finding);
+      unmatchedBaseline.set(key, bucket);
+    }
+    for (const finding of unmatchedCurrent.sort(compareFindings)) {
+      const bucket = unmatchedBaseline.get(locationKey(finding));
+      if (bucket && bucket.length > 0) {
+        bucket.shift();
         unchangedFindings.push(finding);
       } else {
         newFindings.push(finding);
       }
     }
-
-    for (const [id, finding] of baselineMap.entries()) {
-      if (!currentMap.has(id)) {
-        resolvedFindings.push(finding);
-      }
+    for (const bucket of unmatchedBaseline.values()) {
+      resolvedFindings.push(...bucket);
     }
 
     newFindings.sort(compareFindings);

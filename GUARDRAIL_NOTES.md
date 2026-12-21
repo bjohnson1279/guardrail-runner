@@ -27,12 +27,17 @@ This document records the architectural assumptions behind each declarative rule
 
 ### 3. `TEST_COVERAGE_FLOORS` (`COV-001`, `COV-002`, `COV-003`)
 - Evaluates `snapshot.metrics` (`lineCoverage`, `branchCoverage`, `functionCoverage`) against numeric thresholds in `[0, 100]` (defaults: 80% lines, 70% branches, 80% functions).
-- If `snapshot.metrics` is omitted, coverage rules produce zero findings rather than failing closed; enforce presence at the CI collector layer if coverage artifacts are mandatory.
+- If `snapshot.metrics` is omitted, coverage rules produce zero findings rather than failing closed. The CLI fills `metrics` from Istanbul `coverage-summary.json`, lcov or Clover reports and fails closed with `--require-coverage`.
+- **Coverage report mapping**: a metric whose total is `0` (for example, no branches) is left unset rather than reported as 0% or 100%. Clover has no project-level line totals, so statement coverage is used for `lineCoverage`, conditionals for `branchCoverage` and methods for `functionCoverage`.
 - Out-of-range thresholds (`< 0` or `> 100`) raise `PolicyInvariantError` (HTTP `422`).
 
 ### 4. `OFFSET_ISO_GUARD` (`TIME-001`)
 - `RepoSnapshot.collectedAt` is strictly validated to require an explicit UTC designator (`Z`) or numeric offset (`±HH:MM`); offset-less timestamps are rejected with `ValidationError` (HTTP `400`).
 - `TIME-001` flags offset-less ISO-8601 timestamps in `timestamp_sample` artifacts and (when `files[].content` is included) inline ISO-8601 datetime literals.
+
+## Baseline Diffs
+
+- Findings are first matched by `findingId`. Because `findingId` includes the line number, leftover findings are then paired by `(ruleId, filePath, symbol)` ignoring the line, so code inserted above an existing violation does not report it as resolved + new. If a file gains another violation with the same rule and symbol, the extra one is reported as new.
 
 ## SARIF 2.1.0 Output Limitations
 
