@@ -27,7 +27,51 @@ npx guardrail-runner --repo . --ruleset ddd-strict
 
 # Evaluate a pre-collected snapshot manifest and emit SARIF 2.1.0
 npx guardrail-runner --manifest tests/fixtures/violations-polyglot.snapshot.json --sarif
+
+# Full option list
+npx guardrail-runner --help
 ```
+
+Exit codes: `0` passed, `1` policy failed, `2` usage or input error. Unknown flags are rejected.
+
+### Policy file
+
+In `--repo` mode, `guardrail.config.json` at the repo root is loaded automatically (or pass `--config <file>`). A policy extends a built-in ruleset and overrides only what it names; unknown keys and rule IDs outside the active packs are rejected.
+
+```json
+{
+  "extends": "standard",
+  "failOnSeverity": "ERROR",
+  "rules": {
+    "COV-001": { "options": { "minLineCoverage": 85 } },
+    "SCHEMA-002": { "severity": "INFO" },
+    "TIME-001": { "enabled": false }
+  },
+  "allowlist": [
+    { "ruleId": "DDD-002", "pathPattern": "src/domain/legacy/**", "reason": "Pending extraction, ticket ARCH-142" }
+  ]
+}
+```
+
+A file whose `rules` is an array is read as a complete `GuardrailRuleSet` instead. `--fail-on <ERROR|WARN|INFO>` overrides `failOnSeverity` for one run.
+
+### Coverage
+
+`TEST_COVERAGE_FLOORS` reads coverage from `--coverage <file>`, or in `--repo` mode from the first of `coverage/coverage-summary.json`, `coverage/lcov.info`, `coverage/clover.xml`, `build/logs/clover.xml`, `clover.xml`. Istanbul `json-summary` (Vitest, Jest, c8), lcov and Clover (PHPUnit) are supported. Run your tests with coverage first. Without coverage data the coverage rules are skipped; add `--require-coverage` to exit `2` instead.
+
+### Baseline mode
+
+Adopt the gate in an existing repo by failing only on new findings:
+
+```bash
+# Once, on main: record today's findings
+npx guardrail-runner --repo . --format json --out guardrail-baseline.json
+
+# In CI: fail only on findings not in the baseline
+npx guardrail-runner --repo . --baseline guardrail-baseline.json --sarif --out guardrail.sarif
+```
+
+A finding counts as unchanged when its ID matches, or when rule, file and symbol match and only the line moved. SARIF results carry `baselineState` (`new` or `unchanged`). The commit SHA is read from `.git` (override with `--commit-sha`).
 
 ## HTTP API Endpoints
 
