@@ -185,3 +185,7 @@ For each later version:
 1. Run `npm version <patch|minor|major> --no-git-tag-version` and merge the change.
 2. Publish a GitHub release tagged `v<version>`. `release.yml` tests the package and stages it on npm.
 3. Approve the staged version on npmjs.com, or with `npm stage approve <stage-id>`.
+
+## License
+
+[MIT](./LICENSE)

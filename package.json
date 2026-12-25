@@ -24,6 +24,7 @@
     "url": "git+https://github.com/bjohnson1279/guardrail-runner.git"
   },
   "author": "Brent Johnson",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
