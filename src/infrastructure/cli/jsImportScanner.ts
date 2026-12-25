@@ -1,4 +1,5 @@
 import type { RepoImport } from "../../domain/index.js";
+import type { SourceComment } from "./sourceComment.js";
 
 /**
  * Finds module references in JavaScript/TypeScript source without a parser dependency.
@@ -65,10 +66,17 @@ function startsRegexLiteral(previous: JsToken | undefined): boolean {
   return ![")", "]", "}", "<"].includes(previous.value);
 }
 
-export function tokenizeJs(source: string): JsToken[] {
+/** @param comments receives every comment in the source */
+export function tokenizeJs(source: string, comments: SourceComment[] = []): JsToken[] {
   const tokens: JsToken[] = [];
   // Open template literals. `braceDepth` counts braces inside the current `${...}`.
-  const templates: { start: number; line: number; tokenCount: number; braceDepth: number }[] = [];
+  const templates: {
+    start: number;
+    line: number;
+    tokenCount: number;
+    commentCount: number;
+    braceDepth: number;
+  }[] = [];
   let pos = source.startsWith("#!") ? Math.max(source.indexOf("\n"), 0) : 0;
   let line = 1;
 
@@ -110,6 +118,7 @@ export function tokenizeJs(source: string): JsToken[] {
       // The backtick did not open a template (JSX text, say): rescan what follows it as code.
       templates.length = 0;
       tokens.length = unclosed.tokenCount;
+      comments.length = unclosed.commentCount;
       pos = unclosed.start + 1;
       line = unclosed.line;
       push("punct", "?");
@@ -122,14 +131,18 @@ export function tokenizeJs(source: string): JsToken[] {
       continue;
     }
     if (source.startsWith("//", pos)) {
-      const end = source.indexOf("\n", pos);
-      pos = end === -1 ? source.length : end;
+      const newline = source.indexOf("\n", pos);
+      const end = newline === -1 ? source.length : newline;
+      comments.push({ text: source.slice(pos + 2, end), line, endLine: line });
+      pos = end;
       continue;
     }
     if (source.startsWith("/*", pos)) {
       const end = source.indexOf("*/", pos + 2);
       if (end !== -1) {
+        const start = { text: source.slice(pos + 2, end), line };
         advanceTo(end + 2);
+        comments.push({ ...start, endLine: line });
         continue;
       }
     }
@@ -142,7 +155,13 @@ export function tokenizeJs(source: string): JsToken[] {
       }
     }
     if (char === "`") {
-      templates.push({ start: pos, line, tokenCount: tokens.length, braceDepth: 0 });
+      templates.push({
+        start: pos,
+        line,
+        tokenCount: tokens.length,
+        commentCount: comments.length,
+        braceDepth: 0
+      });
       pos++;
       readTemplateText();
       continue;

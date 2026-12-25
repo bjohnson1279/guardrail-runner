@@ -45,6 +45,7 @@ Policy:
   --config <file>          Policy file. In --repo mode, ${DEFAULT_POLICY_FILE}
                            at the repo root is used when present.
   --fail-on <severity>     Lowest severity that fails the run: ERROR, WARN, INFO
+  --no-inline-ignores      Report findings that guardrail-ignore comments cover
 
 Coverage:
   --coverage <file>        Coverage report: Istanbul coverage-summary.json,
@@ -148,6 +149,7 @@ interface ParsedArgs {
   format: "text" | "json" | "sarif";
   out?: string;
   includeContent: boolean;
+  inlineIgnores: boolean;
 }
 
 const VALUE_FLAGS = new Set([
@@ -171,6 +173,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     help: false,
     format: "text",
     includeContent: false,
+    inlineIgnores: true,
     requireCoverage: false
   };
 
@@ -186,6 +189,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     if (arg === "--scan-content") {
       parsed.includeContent = true;
+      continue;
+    }
+    if (arg === "--no-inline-ignores") {
+      parsed.inlineIgnores = false;
       continue;
     }
     if (arg === "--require-coverage") {
@@ -330,6 +337,7 @@ export async function runCli(
       return 0;
     }
 
+    const warn = (message: string): void => io.stderr(`guardrail-runner warning: ${message}\n`);
     const repoRoot = args.manifest ? undefined : resolve(args.repo ?? ".");
     const { ruleSet, source: policySource } = loadRuleSet(args, repoRoot);
 
@@ -346,7 +354,7 @@ export async function runCli(
         includeContent: args.includeContent,
         collectContract: packActive(ruleSet, "OPENAPI_SCHEMA_DRIFT"),
         openApiFile: args.openapi,
-        onWarning: (message) => io.stderr(`guardrail-runner warning: ${message}\n`)
+        onWarning: warn
       });
     }
 
@@ -373,7 +381,12 @@ export async function runCli(
       );
     }
 
+    if (!args.inlineIgnores) snapshot = { ...snapshot, suppressions: [] };
+
     const report = new RunGuardrailAuditUseCase().execute({ snapshot, ruleSet });
+    for (const entry of report.auditTrail) {
+      if (entry.phase === "ALLOWLIST_EXPIRED") warn(entry.detail);
+    }
 
     let baseline: { diff: AuditDiffReport; passed: boolean } | undefined;
     if (args.baseline) {

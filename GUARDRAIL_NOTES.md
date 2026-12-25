@@ -42,7 +42,16 @@ This document records the architectural assumptions behind each declarative rule
 - `RepoSnapshot.collectedAt` is strictly validated to require an explicit UTC designator (`Z`) or numeric offset (`±HH:MM`); offset-less timestamps are rejected with `ValidationError` (HTTP `400`).
 - `TIME-001` flags offset-less ISO-8601 timestamps in `timestamp_sample` artifacts and (when `files[].content` is included) inline ISO-8601 datetime literals.
 
+## Suppressions
+
+- **Expiry is deterministic**: `expiresOn` is compared with the UTC date of `RepoSnapshot.collectedAt`, not with the current time, so the same snapshot and policy always give the same report. A stored manifest therefore keeps the exceptions that were live when it was collected.
+- **Precedence**: the first allowlist entry that matches and has not expired wins, then the first matching inline ignore. Each expired entry adds one `ALLOWLIST_EXPIRED` record to the audit trail, with the number of active findings it matches.
+- **Inline ignores are collected, not parsed in the domain**: the CLI turns comments into `RepoSnapshot.suppressions` (`{ path, line?, ruleIds, reason }`; no `line` means the whole file). HTTP, MCP and manifest callers supply that array themselves; `files[].content` is not searched for ignore comments.
+- **Comments only**: a directive must start its comment. Text in strings, templates, heredocs and HTML outside PHP tags is not read.
+
 ## Baseline Diffs
+
+- Suppressed findings are not part of a baseline, so when an exception that was live at baseline time expires, its finding is reported as new.
 
 - Findings are first matched by `findingId`. Because `findingId` includes the line number, leftover findings are then paired by `(ruleId, filePath, symbol)` ignoring the line, so code inserted above an existing violation does not report it as resolved + new. If a file gains another violation with the same rule and symbol, the extra one is reported as new.
 
@@ -50,5 +59,5 @@ This document records the architectural assumptions behind each declarative rule
 
 - **Single-line regions only**: Findings currently emit `physicalLocation.region.startLine` when a line number is present, without column offsets (`startColumn`/`endColumn`) or code snippets.
 - **Synthetic metric locations**: Repository-wide metrics findings (e.g., `COV-001` at `metrics/coverage`) use a logical URI rather than a tracked source file path; some code-scanning UIs (such as GitHub Code Scanning) may group synthetic URIs separately from PR diff annotations.
-- **Suppressed findings**: Allowlisted findings are recorded in `AuditReport.suppressedFindings` and `AuditReport.auditTrail`, but are omitted from `runs[0].results` in SARIF output (rather than emitted with SARIF `suppressions[]`).
+- **Suppressed findings**: Allowlisted and inline-ignored findings are recorded in `AuditReport.suppressedFindings` and `AuditReport.auditTrail`, but are omitted from `runs[0].results` in SARIF output (rather than emitted with SARIF `suppressions[]`).
 - **Rule help URIs**: Built-in rules populate `shortDescription`, `fullDescription`, and `properties.pack`, but do not yet link to per-rule hosted documentation URLs.
