@@ -11,14 +11,31 @@ import {
   ValidationError,
   listBuiltInRuleSets
 } from "../../domain/index.js";
+import { UnauthorizedError, requireApiKey } from "./apiKeyAuth.js";
 import { buildProblemDetails } from "./problemDetails.js";
+import { batchBody, diffBody, runAuditBody } from "./requestSchemas.js";
 import { VERSION } from "../version.js";
 
 export interface BuildServerOptions {
   logger?: boolean;
+  /** Keys accepted as bearer tokens. Omit it to run without authentication. */
+  apiKeys?: readonly string[];
 }
 
+const CLIENT_ERRORS: Record<number, { slug: string; title: string; code: string }> = {
+  400: { slug: "bad-request", title: "Bad Request", code: "BAD_REQUEST" },
+  413: { slug: "payload-too-large", title: "Payload Too Large", code: "PAYLOAD_TOO_LARGE" },
+  415: {
+    slug: "unsupported-media-type",
+    title: "Unsupported Media Type",
+    code: "UNSUPPORTED_MEDIA_TYPE"
+  }
+};
+
 export async function buildServer(options: BuildServerOptions = {}): Promise<FastifyInstance> {
+  const authenticate = options.apiKeys ? requireApiKey(options.apiKeys) : undefined;
+  const security = authenticate ? { security: [{ apiKey: [] }] } : {};
+
   const app = Fastify({
     logger: options.logger ?? false
   });
@@ -36,7 +53,10 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
         { name: "system", description: "Health and metadata endpoints" },
         { name: "rulesets", description: "Declarative guardrail rule packs" },
         { name: "audits", description: "Single, batch, and diff guardrail evaluations" }
-      ]
+      ],
+      ...(authenticate
+        ? { components: { securitySchemes: { apiKey: { type: "http", scheme: "bearer" } } } }
+        : {})
     }
   });
 
@@ -54,6 +74,23 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 
   app.setErrorHandler((error, request, reply) => {
     const instance = request.url;
+
+    if (error instanceof UnauthorizedError) {
+      return reply
+        .code(401)
+        .header("www-authenticate", error.challenge)
+        .type("application/problem+json")
+        .send(
+          buildProblemDetails({
+            type: "https://guardrail-runner.dev/problems/unauthorized",
+            title: "Unauthorized",
+            status: 401,
+            detail: error.message,
+            instance,
+            code: "UNAUTHORIZED"
+          })
+        );
+    }
 
     if (error instanceof ValidationError) {
       return reply
@@ -94,18 +131,19 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
         ? (error as { statusCode: number }).statusCode
         : 500;
 
-    if (statusCode === 400) {
+    const clientError = CLIENT_ERRORS[statusCode];
+    if (clientError) {
       return reply
-        .code(400)
+        .code(statusCode)
         .type("application/problem+json")
         .send(
           buildProblemDetails({
-            type: "https://guardrail-runner.dev/problems/bad-request",
-            title: "Bad Request",
-            status: 400,
+            type: `https://guardrail-runner.dev/problems/${clientError.slug}`,
+            title: clientError.title,
+            status: statusCode,
             detail: error instanceof Error ? error.message : "Malformed request payload",
             instance,
-            code: "BAD_REQUEST"
+            code: clientError.code
           })
         );
     }
@@ -154,57 +192,71 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
         })
       );
 
-      v1.get(
-        "/rulesets",
-        {
-          schema: {
-            tags: ["rulesets"],
-            summary: "List built-in declarative guardrail rulesets"
-          }
-        },
-        async () => ({
-          ruleSets: listBuiltInRuleSets()
-        })
-      );
+      // Routes that need a key go in this scope.
+      await v1.register(async (secured) => {
+        if (authenticate) secured.addHook("onRequest", authenticate);
+        // The use cases validate with the Zod schemas that the documented bodies come from.
+        secured.setValidatorCompiler(() => () => true);
 
-      v1.post(
-        "/audits/run",
-        {
-          schema: {
-            tags: ["audits"],
-            summary: "Evaluate a single repository snapshot against a guardrail ruleset"
-          }
-        },
-        async (request) => {
-          return runAuditUseCase.execute(request.body);
-        }
-      );
+        secured.get(
+          "/rulesets",
+          {
+            schema: {
+              ...security,
+              tags: ["rulesets"],
+              summary: "List built-in declarative guardrail rulesets"
+            }
+          },
+          async () => ({
+            ruleSets: listBuiltInRuleSets()
+          })
+        );
 
-      v1.post(
-        "/audits/batch",
-        {
-          schema: {
-            tags: ["audits"],
-            summary: "Evaluate a batch of repository snapshots with isolated per-repo errors"
+        secured.post(
+          "/audits/run",
+          {
+            schema: {
+              ...security,
+              tags: ["audits"],
+              summary: "Evaluate a single repository snapshot against a guardrail ruleset",
+              body: runAuditBody
+            }
+          },
+          async (request) => {
+            return runAuditUseCase.execute(request.body);
           }
-        },
-        async (request) => {
-          return batchUseCase.execute(request.body);
-        }
-      );
+        );
 
-      v1.post(
-        "/audits/diff",
-        {
-          schema: {
-            tags: ["audits"],
-            summary: "Diff baseline and current guardrail audit reports or snapshots"
+        secured.post(
+          "/audits/batch",
+          {
+            schema: {
+              ...security,
+              tags: ["audits"],
+              summary: "Evaluate a batch of repository snapshots with isolated per-repo errors",
+              body: batchBody
+            }
+          },
+          async (request) => {
+            return batchUseCase.execute(request.body);
           }
-        },
-        async (request) => {
-          return diffUseCase.execute(request.body);
-        }
-      );
+        );
+
+        secured.post(
+          "/audits/diff",
+          {
+            schema: {
+              ...security,
+              tags: ["audits"],
+              summary: "Diff baseline and current guardrail audit reports or snapshots",
+              body: diffBody
+            }
+          },
+          async (request) => {
+            return diffUseCase.execute(request.body);
+          }
+        );
+      });
     },
     { prefix: "/api/v1" }
   );

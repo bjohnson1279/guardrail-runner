@@ -133,7 +133,8 @@ export const GuardrailRuleSetSchema = z.object({
   failOnSeverity: SeveritySchema.optional()
 });
 
-export const RunGuardrailAuditRequestSchema = z.object({
+// Request envelopes are strict, because a misspelled `ruleSetId` would audit against the default policy.
+export const RunGuardrailAuditRequestSchema = z.strictObject({
   snapshot: RepoSnapshotSchema,
   ruleSetId: z.string().min(1).optional(),
   ruleSet: GuardrailRuleSetSchema.optional(),
@@ -192,21 +193,25 @@ export const AuditReportSchema = z.object({
   })
 });
 
+export const DiffReportsRequestSchema = z.strictObject({
+  baselineReport: AuditReportSchema,
+  currentReport: AuditReportSchema
+});
+
+export const DiffSnapshotsRequestSchema = z.strictObject({
+  baselineSnapshot: RepoSnapshotSchema,
+  currentSnapshot: RepoSnapshotSchema,
+  ruleSetId: z.string().min(1).optional(),
+  ruleSet: GuardrailRuleSetSchema.optional(),
+  extraAllowlist: z.array(AllowlistEntrySchema).optional()
+});
+
 export const DiffGuardrailBaselinesRequestSchema = z.union([
-  z.object({
-    baselineReport: AuditReportSchema,
-    currentReport: AuditReportSchema
-  }),
-  z.object({
-    baselineSnapshot: RepoSnapshotSchema,
-    currentSnapshot: RepoSnapshotSchema,
-    ruleSetId: z.string().min(1).optional(),
-    ruleSet: GuardrailRuleSetSchema.optional(),
-    extraAllowlist: z.array(AllowlistEntrySchema).optional()
-  })
+  DiffReportsRequestSchema,
+  DiffSnapshotsRequestSchema
 ]);
 
-export const BatchAuditEnvelopeSchema = z.object({
+export const BatchAuditEnvelopeSchema = z.strictObject({
   items: z.array(z.unknown()).min(1, "Batch items must contain at least one entry")
 });
 
