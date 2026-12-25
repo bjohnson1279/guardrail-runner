@@ -59,6 +59,19 @@ A file whose `rules` is an array is read as a complete `GuardrailRuleSet` instea
 
 `TEST_COVERAGE_FLOORS` reads coverage from `--coverage <file>`, or in `--repo` mode from the first of `coverage/coverage-summary.json`, `coverage/lcov.info`, `coverage/clover.xml`, `build/logs/clover.xml`, `clover.xml`. Istanbul `json-summary` (Vitest, Jest, c8), lcov and Clover (PHPUnit) are supported. Run your tests with coverage first. Without coverage data the coverage rules are skipped; add `--require-coverage` to exit `2` instead.
 
+### OpenAPI drift
+
+In `--repo` mode, `OPENAPI_SCHEMA_DRIFT` compares the code with every OpenAPI 3 or Swagger 2 file (JSON or YAML) in the directory, or only with the one passed as `--openapi <file>`. Use that option when the repo also holds specs of APIs it merely calls. A repo without a spec gets no drift findings.
+
+| Source | Collected |
+| --- | --- |
+| Express | `app`/`Router` methods, `.route()`, `app.all`, and routers mounted with `use()`, across files |
+| Fastify | shorthand methods, `.route({ method, url })`, and plugins registered with a `prefix`, across files |
+| Laravel | `routes/api.php` and the route files it, `bootstrap/app.php` or a provider loads: verbs, `match`, `any`, groups, prefixes, resources |
+| Zod | `const X = z.object({ ... })` where `X`, or `X` without `Schema`, names an OpenAPI component |
+
+Test, fixture and example files are ignored. A recognized route whose full path cannot be determined, such as one under a prefix read from the environment, is left out and listed in a warning on stderr. See [GUARDRAIL_NOTES.md](./GUARDRAIL_NOTES.md) for the limits.
+
 ### Baseline mode
 
 Adopt the gate in an existing repo by failing only on new findings:

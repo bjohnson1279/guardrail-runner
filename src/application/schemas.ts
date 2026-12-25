@@ -35,6 +35,7 @@ export const RepoImportSchema = z.object({
 export const OpenApiRouteSpecSchema = z.object({
   method: z.string().min(1),
   path: z.string().min(1),
+  line: z.number().int().positive().optional(),
   requestSchema: z.string().optional(),
   responseSchema: z.string().optional(),
   fields: z.array(z.string()).optional()

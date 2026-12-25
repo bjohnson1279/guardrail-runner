@@ -12,6 +12,7 @@ import {
   type AuditReport,
   type GuardrailRuleSet,
   type RepoSnapshot,
+  type RulePackId,
   type Severity
 } from "../../domain/index.js";
 import { findCoverageFile, readCoverageFile } from "./coverageReader.js";
@@ -51,6 +52,11 @@ Coverage:
                            and build/logs/ are searched when omitted.
   --require-coverage       Exit 2 when coverage rules are active but no
                            coverage data was found (default: rules are skipped)
+
+API contract:
+  --openapi <file>         OpenAPI 3 or Swagger 2 file (JSON or YAML) to compare
+                           routes with. When omitted, every one found in the
+                           --repo directory is used.
 
 Baseline:
   --baseline <file>        JSON report from an earlier run (--format json).
@@ -134,6 +140,7 @@ interface ParsedArgs {
   failOn?: Severity;
   coverage?: string;
   requireCoverage: boolean;
+  openapi?: string;
   baseline?: string;
   repoId?: string;
   commitSha?: string;
@@ -150,6 +157,7 @@ const VALUE_FLAGS = new Set([
   "--config",
   "--fail-on",
   "--coverage",
+  "--openapi",
   "--baseline",
   "--repo-id",
   "--commit-sha",
@@ -217,6 +225,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       case "--coverage":
         parsed.coverage = value;
         break;
+      case "--openapi":
+        parsed.openapi = value;
+        break;
       case "--baseline":
         parsed.baseline = value;
         break;
@@ -243,6 +254,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
   if (parsed.repo && parsed.manifest) {
     throw new CliUsageError("Use either --repo or --manifest, not both.");
+  }
+  if (parsed.openapi && parsed.manifest) {
+    throw new CliUsageError("--openapi needs --repo; a manifest already holds its artifacts.");
   }
   return parsed;
 }
@@ -282,11 +296,8 @@ function loadRuleSet(args: ParsedArgs, repoRoot?: string): { ruleSet: GuardrailR
   return { ruleSet, source };
 }
 
-function coverageRulesActive(ruleSet: GuardrailRuleSet): boolean {
-  return (
-    ruleSet.packs.includes("TEST_COVERAGE_FLOORS") &&
-    ruleSet.rules.some((r) => r.pack === "TEST_COVERAGE_FLOORS" && r.enabled)
-  );
+function packActive(ruleSet: GuardrailRuleSet, pack: RulePackId): boolean {
+  return ruleSet.packs.includes(pack) && ruleSet.rules.some((r) => r.pack === pack && r.enabled);
 }
 
 function loadBaseline(filePath: string): AuditReport {
@@ -332,7 +343,10 @@ export async function runCli(
         repoId: args.repoId,
         commitSha: args.commitSha ?? readGitHeadSha(root),
         collectedAt: args.collectedAt,
-        includeContent: args.includeContent
+        includeContent: args.includeContent,
+        collectContract: packActive(ruleSet, "OPENAPI_SCHEMA_DRIFT"),
+        openApiFile: args.openapi,
+        onWarning: (message) => io.stderr(`guardrail-runner warning: ${message}\n`)
       });
     }
 
@@ -353,7 +367,7 @@ export async function runCli(
       coverageSource = "manifest";
     }
 
-    if (args.requireCoverage && coverageRulesActive(ruleSet) && !snapshot.metrics) {
+    if (args.requireCoverage && packActive(ruleSet, "TEST_COVERAGE_FLOORS") && !snapshot.metrics) {
       throw new CliUsageError(
         "Coverage rules are active but no coverage data was found. Pass --coverage <file> or generate coverage/coverage-summary.json, coverage/lcov.info or clover.xml first."
       );

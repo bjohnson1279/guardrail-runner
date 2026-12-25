@@ -7,10 +7,12 @@ import type { RepoImport } from "../../domain/index.js";
  * neither hide a `use` statement nor pass for one.
  */
 
-interface Token {
+export interface PhpToken {
   /** A name (possibly qualified), one punctuation character, or "" for a string literal. */
   value: string;
   line: number;
+  /** Contents of a quoted string; unset when it interpolates variables. */
+  text?: string;
 }
 
 type PhpImport = Pick<RepoImport, "targetSpecifier" | "line" | "kind">;
@@ -41,8 +43,8 @@ function findHeredocEnd(source: string, bodyStart: number, label: string): numbe
   return match ? match.index + match[0].length : source.length;
 }
 
-function tokenize(source: string): Token[] {
-  const tokens: Token[] = [];
+export function tokenizePhp(source: string): PhpToken[] {
+  const tokens: PhpToken[] = [];
   let pos = 0;
   let line = 1;
 
@@ -71,8 +73,11 @@ function tokenize(source: string): Token[] {
       const end = source.indexOf("*/", pos + 2);
       advanceTo(end === -1 ? source.length : end + 2);
     } else if (char === "'" || char === '"' || char === "`") {
-      tokens.push({ value: "", line });
-      advanceTo(findStringEnd(source, pos));
+      const end = findStringEnd(source, pos);
+      const text = source.slice(pos + 1, end - 1);
+      const literal = char === "'" || (char === '"' && !text.includes("$"));
+      tokens.push({ value: "", line, ...(literal ? { text } : {}) });
+      advanceTo(end);
     } else {
       const heredoc = matchAt(HEREDOC_START_REGEX, source, pos);
       if (heredoc) {
@@ -89,7 +94,7 @@ function tokenize(source: string): Token[] {
 }
 
 export function scanPhpImports(source: string): PhpImport[] {
-  const tokens = tokenize(source);
+  const tokens = tokenizePhp(source);
   const imports: PhpImport[] = [];
 
   const valueAt = (index: number): string => tokens[index]?.value ?? "";

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
 import type { RepoFile, RepoImport, RepoSnapshot } from "../../domain/index.js";
+import { collectContractArtifacts, isTestPath } from "./contract/contractCollector.js";
 import { scanJsImports } from "./jsImportScanner.js";
 import { scanPhpImports } from "./phpImportScanner.js";
 
@@ -45,6 +46,12 @@ export interface CollectSnapshotOptions {
   commitSha?: string;
   collectedAt?: string;
   includeContent?: boolean;
+  /** Collect OpenAPI documents, routes and Zod objects for the drift rules (default: true). */
+  collectContract?: boolean;
+  /** Compare with this OpenAPI document instead of the ones found in the directory. */
+  openApiFile?: string;
+  /** Called with a description of anything that had to be left out. */
+  onWarning?: (message: string) => void;
 }
 
 export function collectSnapshotFromDirectory(
@@ -53,6 +60,10 @@ export function collectSnapshotFromDirectory(
 ): RepoSnapshot {
   const files: RepoFile[] = [];
   const imports: RepoImport[] = [];
+  const documents: string[] = [];
+  const js = new Map<string, string>();
+  const php = new Map<string, string>();
+  const collectContract = options.collectContract ?? true;
 
   const walk = (currentDir: string): void => {
     const entries = readdirSync(currentDir).sort();
@@ -75,8 +86,12 @@ export function collectSnapshotFromDirectory(
             content: options.includeContent ? content : undefined
           });
           imports.push(...extractImportsFromSource(relPath, language, content));
+          if (collectContract && !isTestPath(relPath)) {
+            (language === "php" ? php : js).set(relPath, content);
+          }
         } else if (language === "json" || language === "yaml") {
           files.push({ path: relPath, language });
+          documents.push(relPath);
         }
       }
     }
@@ -90,7 +105,16 @@ export function collectSnapshotFromDirectory(
     collectedAt: options.collectedAt ?? new Date().toISOString(),
     files,
     imports,
-    artifacts: []
+    artifacts: collectContract
+      ? collectContractArtifacts({
+          rootDir,
+          documents,
+          js,
+          php,
+          openApiFile: options.openApiFile,
+          onWarning: options.onWarning ?? (() => undefined)
+        })
+      : []
   };
 }
 

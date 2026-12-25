@@ -24,6 +24,7 @@ export interface RepoImport {
 export interface OpenApiRouteSpec {
   method: string;
   path: string;
+  line?: number;
   requestSchema?: string;
   responseSchema?: string;
   fields?: string[];
