@@ -5,9 +5,18 @@ import {
 } from "../domain/index.js";
 import { RunGuardrailAuditUseCase } from "./RunGuardrailAuditUseCase.js";
 import {
-  DiffGuardrailBaselinesRequestSchema,
+  DiffReportsRequestSchema,
+  DiffSnapshotsRequestSchema,
   type DiffGuardrailBaselinesInput
 } from "./schemas.js";
+
+function comparesReports(input: unknown): boolean {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    ("baselineReport" in input || "currentReport" in input)
+  );
+}
 
 export class DiffGuardrailBaselinesUseCase {
   private readonly runAuditUseCase: RunGuardrailAuditUseCase;
@@ -17,7 +26,10 @@ export class DiffGuardrailBaselinesUseCase {
   }
 
   public execute(input: DiffGuardrailBaselinesInput | unknown): AuditDiffReport {
-    const parsed = DiffGuardrailBaselinesRequestSchema.safeParse(input);
+    // Parsed as one form, not as the union, whose errors do not name the invalid field.
+    const parsed = comparesReports(input)
+      ? DiffReportsRequestSchema.safeParse(input)
+      : DiffSnapshotsRequestSchema.safeParse(input);
     if (!parsed.success) {
       throw new ValidationError("Invalid guardrail diff request.", {
         issues: parsed.error.issues.map((issue) => ({

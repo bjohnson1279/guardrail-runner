@@ -9,7 +9,7 @@ Deterministic codebase guardrail and policy evaluation engine built with Domain-
 - **`src/index.ts`**: Clean in-process library exports (`runGuardrailAudit`, `diffGuardrailBaselines`, `evaluateBatchRepos`, Zod schemas, types).
 - **`src/infrastructure/cli/`**: Local directory/manifest scanner, summary printer, and SARIF 2.1.0 exporter.
 - **`src/infrastructure/action/`**: Entry point of the GitHub Action in `action.yml`.
-- **`src/infrastructure/http/`**: Fastify + OpenAPI/Swagger (`/docs`) HTTP API under `/api/v1` with RFC 7807 `application/problem+json` error responses (`400` validation, `422` policy/invariant).
+- **`src/infrastructure/http/`**: Fastify + OpenAPI/Swagger (`/docs`) HTTP API under `/api/v1` with RFC 7807 `application/problem+json` error responses (`400` validation, `401` missing or invalid API key, `422` policy/invariant).
 - **`src/infrastructure/mcp/`**: Read-only stdio MCP server exposing `list_guardrail_rules`, `audit_repo_snapshot`, and `diff_guardrail_runs` with `readOnlyHint: true` and `destructiveHint: false`.
 
 ## Scripts
@@ -164,12 +164,27 @@ A finding counts as unchanged when its ID matches, or when rule, file and symbol
 
 ## HTTP API Endpoints
 
-- `GET /docs` — Swagger UI (`/docs/json` for OpenAPI 3.1 spec)
-- `GET /api/v1/health`
-- `GET /api/v1/rulesets`
-- `POST /api/v1/audits/run`
-- `POST /api/v1/audits/batch`
-- `POST /api/v1/audits/diff`
+| Endpoint | Needs a key |
+| --- | --- |
+| `GET /docs` (Swagger UI) and `GET /docs/json` (OpenAPI 3.1) | no |
+| `GET /api/v1/health` | no |
+| `GET /api/v1/rulesets` | yes |
+| `POST /api/v1/audits/run` | yes |
+| `POST /api/v1/audits/batch` | yes |
+| `POST /api/v1/audits/diff` | yes |
+
+```bash
+export GUARDRAIL_API_KEYS="$(openssl rand -hex 32)"
+HOST=0.0.0.0 PORT=3000 npx -p guardrail-runner guardrail-runner-http
+
+curl -H "Authorization: Bearer $GUARDRAIL_API_KEYS" http://localhost:3000/api/v1/rulesets
+```
+
+`GUARDRAIL_API_KEYS` holds one or more comma-separated keys of at least 32 characters. To rotate a key, add the new one, move the clients over, then remove the old one; each change needs a restart. The log identifies a key by the first 8 hex digits of its SHA-256 digest. Every key has the same access, and the server speaks plain HTTP, so put a TLS proxy in front of it on an untrusted network.
+
+Without `GUARDRAIL_API_KEYS` the API needs no key, and only starts on a loopback host (the default, `127.0.0.1`).
+
+Request bodies are limited to 1 MiB. Unknown top-level keys in a request are rejected, so a misspelled `ruleSetId` cannot audit against the default ruleset. The library functions apply the same check.
 
 See [GUARDRAIL_NOTES.md](./GUARDRAIL_NOTES.md) for rule-pack assumptions and SARIF 2.1.0 limitations.
 
