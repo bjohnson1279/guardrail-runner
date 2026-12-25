@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
 import type { RepoFile, RepoImport, RepoSnapshot } from "../../domain/index.js";
+import { scanJsImports } from "./jsImportScanner.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -13,8 +14,6 @@ const IGNORED_DIRS = new Set([
   ".turbo"
 ]);
 
-const ESM_IMPORT_REGEX = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/;
-const CJS_REQUIRE_REGEX = /\brequire\(\s*["']([^"']+)["']\s*\)/g;
 const PHP_USE_REGEX = /^\s*use\s+([A-Za-z0-9_\\]+)(?:\s+as\s+[A-Za-z0-9_]+)?\s*;/;
 
 function detectLanguage(filePath: string): RepoFile["language"] {
@@ -32,48 +31,18 @@ export function extractImportsFromSource(
   language: RepoFile["language"],
   content: string
 ): RepoImport[] {
-  const imports: RepoImport[] = [];
-  const lines = content.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i++) {
-    const lineText = lines[i] ?? "";
-    const lineNum = i + 1;
-
-    if (language === "typescript" || language === "javascript") {
-      const esmMatch = ESM_IMPORT_REGEX.exec(lineText);
-      if (esmMatch?.[1]) {
-        imports.push({
-          sourceFile,
-          targetSpecifier: esmMatch[1],
-          line: lineNum,
-          kind: /^\s*import\s+type\b/.test(lineText) ? "type-only" : "esm"
-        });
-      }
-      CJS_REQUIRE_REGEX.lastIndex = 0;
-      let cjsMatch: RegExpExecArray | null;
-      while ((cjsMatch = CJS_REQUIRE_REGEX.exec(lineText)) !== null) {
-        if (cjsMatch[1]) {
-          imports.push({
-            sourceFile,
-            targetSpecifier: cjsMatch[1],
-            line: lineNum,
-            kind: "cjs"
-          });
-        }
-      }
-    } else if (language === "php") {
-      const phpMatch = PHP_USE_REGEX.exec(lineText);
-      if (phpMatch?.[1]) {
-        imports.push({
-          sourceFile,
-          targetSpecifier: phpMatch[1],
-          line: lineNum,
-          kind: "php-use"
-        });
-      }
-    }
+  if (language === "typescript" || language === "javascript") {
+    return scanJsImports(content).map((found) => ({ sourceFile, ...found }));
   }
+  if (language !== "php") return [];
 
+  const imports: RepoImport[] = [];
+  content.split(/\r?\n/).forEach((lineText, index) => {
+    const targetSpecifier = PHP_USE_REGEX.exec(lineText)?.[1];
+    if (targetSpecifier) {
+      imports.push({ sourceFile, targetSpecifier, line: index + 1, kind: "php-use" });
+    }
+  });
   return imports;
 }
 
