@@ -12,6 +12,7 @@ import {
   listBuiltInRuleSets
 } from "../../domain/index.js";
 import { buildProblemDetails } from "./problemDetails.js";
+import { VERSION } from "../version.js";
 
 export interface BuildServerOptions {
   logger?: boolean;
@@ -29,7 +30,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
         title: "guardrail-runner API",
         description:
           "Deterministic codebase guardrail and policy evaluation engine (stateless DDD architecture).",
-        version: "0.1.0"
+        version: VERSION
       },
       tags: [
         { name: "system", description: "Health and metadata endpoints" },
@@ -148,7 +149,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
         async () => ({
           status: "ok",
           service: "guardrail-runner",
-          version: "0.1.0",
+          version: VERSION,
           timestamp: new Date().toISOString()
         })
       );

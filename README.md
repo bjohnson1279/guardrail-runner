@@ -8,6 +8,7 @@ Deterministic codebase guardrail and policy evaluation engine built with Domain-
 - **`src/application/`**: Zod validation schemas and use cases (`RunGuardrailAuditUseCase`, `DiffGuardrailBaselinesUseCase`, `EvaluateBatchReposUseCase`).
 - **`src/index.ts`**: Clean in-process library exports (`runGuardrailAudit`, `diffGuardrailBaselines`, `evaluateBatchRepos`, Zod schemas, types).
 - **`src/infrastructure/cli/`**: Local directory/manifest scanner, summary printer, and SARIF 2.1.0 exporter.
+- **`src/infrastructure/action/`**: Entry point of the GitHub Action in `action.yml`.
 - **`src/infrastructure/http/`**: Fastify + OpenAPI/Swagger (`/docs`) HTTP API under `/api/v1` with RFC 7807 `application/problem+json` error responses (`400` validation, `422` policy/invariant).
 - **`src/infrastructure/mcp/`**: Read-only stdio MCP server exposing `list_guardrail_rules`, `audit_repo_snapshot`, and `diff_guardrail_runs` with `readOnlyHint: true` and `destructiveHint: false`.
 
@@ -28,11 +29,67 @@ npx guardrail-runner --repo . --ruleset ddd-strict
 # Evaluate a pre-collected snapshot manifest and emit SARIF 2.1.0
 npx guardrail-runner --manifest tests/fixtures/violations-polyglot.snapshot.json --sarif
 
-# Full option list
+# Version and full option list
+npx guardrail-runner --version
 npx guardrail-runner --help
 ```
 
 Exit codes: `0` passed, `1` policy failed, `2` usage or input error. Unknown flags are rejected.
+
+### GitHub Action
+
+```yaml
+name: Guardrails
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: guardrails
+        uses: bjohnson1279/guardrail-runner@main # or a release tag or commit SHA
+        with:
+          ruleset: ddd-strict
+```
+
+The step fails when the policy fails, and annotates each finding on the pull request. GitHub shows at most 10 errors and 10 warnings per step as annotations; the log lists every finding. `@main` follows every change to this repo, so pin a commit SHA or a release tag for a stable gate.
+
+| Input | Default | Same as |
+| --- | --- | --- |
+| `repo` | `.` | `--repo` |
+| `ruleset` | `standard` | `--ruleset` |
+| `config` | `guardrail.config.json` in `repo`, if present | `--config` |
+| `fail-on` | from the policy | `--fail-on` |
+| `baseline` | none | `--baseline` |
+| `coverage` | searched for in `repo` | `--coverage` |
+| `require-coverage` | `false` | `--require-coverage` |
+| `openapi` | every spec found in `repo` | `--openapi` |
+| `scan-content` | `false` | `--scan-content` |
+| `inline-ignores` | `true` | `false` is `--no-inline-ignores` |
+| `repo-id` | name of the scanned directory | `--repo-id` |
+| `annotations` | `true` | |
+| `sarif-file` | a file in the runner's temp directory | |
+
+File inputs are relative to the workspace, not to `repo`. The outputs are `result` (`passed`, `failed` or `error`), `findings` (active findings, without those in the baseline) and `sarif-file`. With `baseline`, the repository ID must match the one in the baseline file, so set `repo-id` if it was recorded in a directory with another name.
+
+To send the findings to code scanning, give the job `security-events: write` and add this step. Private repos need GitHub Code Security for it.
+
+```yaml
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() && steps.guardrails.outputs.sarif-file != '' }}
+        with:
+          sarif_file: ${{ steps.guardrails.outputs.sarif-file }}
+          category: guardrail-runner
+```
+
+The action builds itself from source on each run, so it needs access to the npm registry. It uses the job's Node.js when that is 22.12 or later. Otherwise it sets up Node.js 24, which stays active for the rest of the job.
 
 ### Policy file
 
@@ -115,3 +172,16 @@ A finding counts as unchanged when its ID matches, or when rule, file and symbol
 - `POST /api/v1/audits/diff`
 
 See [GUARDRAIL_NOTES.md](./GUARDRAIL_NOTES.md) for rule-pack assumptions and SARIF 2.1.0 limitations.
+
+## Releasing
+
+Once, to set up npm:
+
+1. Publish the first version by hand, since npm only accepts a trusted publisher for a package that exists: `npm login`, then `npm publish`.
+2. In the package's settings on npmjs.com, add a GitHub Actions trusted publisher for `bjohnson1279/guardrail-runner` and the workflow `release.yml`, with staged publishing allowed. No npm token is stored in GitHub.
+
+For each later version:
+
+1. Run `npm version <patch|minor|major> --no-git-tag-version` and merge the change.
+2. Publish a GitHub release tagged `v<version>`. `release.yml` tests the package and stages it on npm.
+3. Approve the staged version on npmjs.com, or with `npm stage approve <stage-id>`.

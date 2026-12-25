@@ -4,6 +4,7 @@ import type {
   GuardrailRuleSet,
   Severity
 } from "../../domain/index.js";
+import { REPOSITORY_URL, VERSION } from "../version.js";
 
 export interface SarifLog {
   $schema: string;
@@ -80,8 +81,8 @@ export function toSarifReport(
         tool: {
           driver: {
             name: "guardrail-runner",
-            version: "0.1.0",
-            informationUri: "https://github.com/guardrail-runner/guardrail-runner",
+            version: VERSION,
+            informationUri: REPOSITORY_URL,
             rules: ruleSet.rules.map((rule) => ({
               id: rule.id,
               name: rule.title,

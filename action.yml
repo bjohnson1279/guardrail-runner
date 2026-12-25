@@ -1,0 +1,105 @@
+name: Guardrail Runner
+description: Check a repository against architecture, API contract and coverage guardrails
+author: Brent Johnson
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  repo:
+    description: Directory to scan, relative to the workspace.
+    default: "."
+  ruleset:
+    description: "Built-in ruleset: standard, ddd-strict, api-contract or quality-gates. Defaults to standard."
+  config:
+    description: Policy file, relative to the workspace. Defaults to guardrail.config.json in the scanned directory, if present.
+  fail-on:
+    description: "Lowest severity that fails the step: ERROR, WARN or INFO. Defaults to the policy's setting."
+  baseline:
+    description: JSON report from an earlier run, relative to the workspace. Only findings not in it are annotated or fail the step.
+  coverage:
+    description: Coverage report, relative to the workspace. Searched for in the scanned directory when omitted.
+  require-coverage:
+    description: Fail when coverage rules are active but no coverage report was found.
+    default: "false"
+  openapi:
+    description: OpenAPI file to compare routes with, relative to the workspace. Defaults to every one found.
+  scan-content:
+    description: Include file contents, which enables the inline TIME-001 checks.
+    default: "false"
+  inline-ignores:
+    description: Set to false to report findings that guardrail-ignore comments cover.
+    default: "true"
+  repo-id:
+    description: Repository ID in the report. Defaults to the scanned directory's name. Must match the baseline's.
+  annotations:
+    description: Annotate findings on the pull request.
+    default: "true"
+  sarif-file:
+    description: Where to write the SARIF report, relative to the workspace. Defaults to a file in the runner's temp directory.
+
+outputs:
+  result:
+    description: "passed, failed, or error (bad input)."
+    value: ${{ steps.audit.outputs.result }}
+  findings:
+    description: Number of active findings, without those in the baseline.
+    value: ${{ steps.audit.outputs.findings }}
+  sarif-file:
+    description: Absolute path of the SARIF report. Empty when result is error.
+    value: ${{ steps.audit.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node.js version
+      id: node
+      shell: bash
+      run: |
+        if node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : 1)' 2>/dev/null \
+          && command -v npm >/dev/null; then
+          echo "supported=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "supported=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up Node.js
+      if: steps.node.outputs.supported != 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24.x
+        package-manager-cache: false
+
+    # The action runs from its own source at the ref the caller pinned, with the
+    # dependency versions in package-lock.json. A second use in a job reuses the build.
+    - name: Build Guardrail Runner
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        cd "$ACTION_PATH"
+        if [ ! -f dist/.action-build ]; then
+          npm ci --include=dev --ignore-scripts --no-audit --no-fund
+          npm run build
+          touch dist/.action-build
+        fi
+
+    - name: Run guardrails
+      id: audit
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_RULESET: ${{ inputs.ruleset }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_COVERAGE: ${{ inputs.coverage }}
+        INPUT_REQUIRE_COVERAGE: ${{ inputs.require-coverage }}
+        INPUT_OPENAPI: ${{ inputs.openapi }}
+        INPUT_SCAN_CONTENT: ${{ inputs.scan-content }}
+        INPUT_INLINE_IGNORES: ${{ inputs.inline-ignores }}
+        INPUT_REPO_ID: ${{ inputs.repo-id }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+      run: node "$ACTION_PATH/dist/infrastructure/action/bin.js"
