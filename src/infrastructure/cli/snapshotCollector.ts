@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
 import type { RepoFile, RepoImport, RepoSnapshot } from "../../domain/index.js";
 import { scanJsImports } from "./jsImportScanner.js";
+import { scanPhpImports } from "./phpImportScanner.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -14,7 +15,6 @@ const IGNORED_DIRS = new Set([
   ".turbo"
 ]);
 
-const PHP_USE_REGEX = /^\s*use\s+([A-Za-z0-9_\\]+)(?:\s+as\s+[A-Za-z0-9_]+)?\s*;/;
 
 function detectLanguage(filePath: string): RepoFile["language"] {
   const ext = extname(filePath).toLowerCase();
@@ -31,19 +31,13 @@ export function extractImportsFromSource(
   language: RepoFile["language"],
   content: string
 ): RepoImport[] {
-  if (language === "typescript" || language === "javascript") {
-    return scanJsImports(content).map((found) => ({ sourceFile, ...found }));
-  }
-  if (language !== "php") return [];
-
-  const imports: RepoImport[] = [];
-  content.split(/\r?\n/).forEach((lineText, index) => {
-    const targetSpecifier = PHP_USE_REGEX.exec(lineText)?.[1];
-    if (targetSpecifier) {
-      imports.push({ sourceFile, targetSpecifier, line: index + 1, kind: "php-use" });
-    }
-  });
-  return imports;
+  const scan =
+    language === "php"
+      ? scanPhpImports
+      : language === "typescript" || language === "javascript"
+        ? scanJsImports
+        : undefined;
+  return scan ? scan(content).map((found) => ({ sourceFile, ...found })) : [];
 }
 
 export interface CollectSnapshotOptions {
