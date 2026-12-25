@@ -15,6 +15,7 @@ import {
   type RulePackId,
   type Severity
 } from "../../domain/index.js";
+import { VERSION } from "../version.js";
 import { findCoverageFile, readCoverageFile } from "./coverageReader.js";
 import { readGitHeadSha } from "./gitHead.js";
 import { toSarifReport } from "./sarifFormatter.js";
@@ -74,6 +75,7 @@ Output:
   --sarif                  Same as --format sarif
   --out <file>             Write output to a file instead of stdout
   -h, --help               Show this help
+  -v, --version            Print the version
 
 Exit codes: 0 passed, 1 policy failed, 2 usage or input error.
 `;
@@ -134,6 +136,7 @@ export class CliUsageError extends Error {}
 
 interface ParsedArgs {
   help: boolean;
+  version: boolean;
   repo?: string;
   manifest?: string;
   ruleSetId?: string;
@@ -171,6 +174,7 @@ const VALUE_FLAGS = new Set([
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     help: false,
+    version: false,
     format: "text",
     includeContent: false,
     inlineIgnores: true,
@@ -181,6 +185,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     const arg = argv[i] ?? "";
     if (arg === "-h" || arg === "--help") {
       parsed.help = true;
+      continue;
+    }
+    if (arg === "-v" || arg === "--version") {
+      parsed.version = true;
       continue;
     }
     if (arg === "--sarif") {
@@ -334,6 +342,10 @@ export async function runCli(
     const args = parseArgs(argv);
     if (args.help) {
       io.stdout(HELP_TEXT);
+      return 0;
+    }
+    if (args.version) {
+      io.stdout(`${VERSION}\n`);
       return 0;
     }
 

@@ -2,6 +2,28 @@
   "name": "guardrail-runner",
   "version": "0.1.0",
   "description": "Deterministic codebase guardrail and policy evaluation engine built with DDD and strict TDD",
+  "keywords": [
+    "guardrails",
+    "architecture",
+    "ddd",
+    "import-boundaries",
+    "openapi",
+    "api-drift",
+    "coverage",
+    "sarif",
+    "policy",
+    "ci",
+    "github-action"
+  ],
+  "homepage": "https://github.com/bjohnson1279/guardrail-runner#readme",
+  "bugs": {
+    "url": "https://github.com/bjohnson1279/guardrail-runner/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bjohnson1279/guardrail-runner.git"
+  },
+  "author": "Brent Johnson",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -23,13 +45,16 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "cli": "tsx src/infrastructure/cli/bin.ts",
     "http": "tsx src/infrastructure/http/server.ts",
-    "mcp": "tsx src/infrastructure/mcp/bin.ts"
+    "mcp": "tsx src/infrastructure/mcp/bin.ts",
+    "prepack": "npm run clean && npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "engines": {
     "node": ">=22.12.0"

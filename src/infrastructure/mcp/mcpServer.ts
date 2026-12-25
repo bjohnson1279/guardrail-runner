@@ -9,6 +9,7 @@ import {
   RunGuardrailAuditUseCase
 } from "../../application/index.js";
 import { getBuiltInRuleSet, listBuiltInRuleSets } from "../../domain/index.js";
+import { VERSION } from "../version.js";
 
 export const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -20,7 +21,7 @@ export const READ_ONLY_ANNOTATIONS = {
 export function createGuardrailMcpServer(): McpServer {
   const server = new McpServer({
     name: "guardrail-runner",
-    version: "0.1.0"
+    version: VERSION
   });
 
   const runAuditUseCase = new RunGuardrailAuditUseCase();

@@ -34,3 +34,62 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  package:
+    name: Install the packed tarball
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+      - run: npm ci
+      - name: Pack, install elsewhere and run
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y >/dev/null
+          npm install "$RUNNER_TEMP"/guardrail-runner-*.tgz
+          test "$(npx guardrail-runner --version)" = "$(node -p "require('$GITHUB_WORKSPACE/package.json').version")"
+          node --input-type=module -e 'import { runGuardrailAudit } from "guardrail-runner"; if (typeof runGuardrailAudit !== "function") process.exit(1)'
+          npx guardrail-runner --repo "$GITHUB_WORKSPACE"
+
+  action:
+    name: Run the GitHub Action
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Audit this repository
+        id: self
+        uses: ./
+      - name: Create a repository with a violation
+        run: |
+          mkdir -p sample/src/domain
+          echo 'import { readFileSync } from "node:fs";' > sample/src/domain/Ledger.ts
+      - name: Audit the violation
+        id: violation
+        continue-on-error: true
+        uses: ./
+        with:
+          repo: sample
+          ruleset: ddd-strict
+          annotations: false
+      - name: Check both results
+        env:
+          SELF_RESULT: ${{ steps.self.outputs.result }}
+          OUTCOME: ${{ steps.violation.outcome }}
+          RESULT: ${{ steps.violation.outputs.result }}
+          FINDINGS: ${{ steps.violation.outputs.findings }}
+          SARIF_FILE: ${{ steps.violation.outputs.sarif-file }}
+        run: |
+          test "$SELF_RESULT" = passed
+          test "$OUTCOME" = failure
+          test "$RESULT" = failed
+          test "$FINDINGS" = 1
+          test "$(jq -r '.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri' "$SARIF_FILE")" = sample/src/domain/Ledger.ts

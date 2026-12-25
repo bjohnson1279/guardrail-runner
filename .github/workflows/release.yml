@@ -1,0 +1,29 @@
+name: Release to npm
+
+# Stages the package on npm when a GitHub release is published. It goes public
+# only after a maintainer approves it on npm with 2FA. See "Releasing" in README.md.
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Check that the tag matches package.json
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+      - run: npm install -g npm@11
+      - run: npm ci
+      - run: npm stage publish
