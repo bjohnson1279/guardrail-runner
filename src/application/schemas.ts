@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isOffsetAwareIsoTimestamp } from "../domain/index.js";
+import { isIsoDate, isOffsetAwareIsoTimestamp } from "../domain/index.js";
 
 export const SeveritySchema = z.enum(["ERROR", "WARN", "INFO"]);
 
@@ -81,6 +81,13 @@ export const RepoMetricsSchema = z.object({
   testCount: z.number().int().nonnegative().optional()
 });
 
+export const InlineSuppressionSchema = z.object({
+  path: z.string().min(1),
+  line: z.number().int().positive().optional(),
+  ruleIds: z.array(z.string().min(1)).min(1),
+  reason: z.string().min(1)
+});
+
 export const RepoSnapshotSchema = z.object({
   repoId: z.string().min(1),
   commitSha: z.string().min(1).optional(),
@@ -88,15 +95,23 @@ export const RepoSnapshotSchema = z.object({
   files: z.array(RepoFileSchema).default([]),
   imports: z.array(RepoImportSchema).default([]),
   artifacts: z.array(RepoArtifactSchema).default([]),
-  metrics: RepoMetricsSchema.optional()
+  metrics: RepoMetricsSchema.optional(),
+  suppressions: z.array(InlineSuppressionSchema).optional()
 });
 
-export const AllowlistEntrySchema = z.object({
-  ruleId: z.string().min(1).optional(),
-  pathPattern: z.string().min(1).optional(),
-  targetSpecifier: z.string().min(1).optional(),
-  reason: z.string().min(1)
-});
+// Strict, because a misspelled key would widen the entry or keep it from expiring.
+export const AllowlistEntrySchema = z
+  .object({
+    ruleId: z.string().min(1).optional(),
+    pathPattern: z.string().min(1).optional(),
+    targetSpecifier: z.string().min(1).optional(),
+    reason: z.string().min(1),
+    expiresOn: z
+      .string()
+      .refine(isIsoDate, { message: "expiresOn must be a calendar date (YYYY-MM-DD)" })
+      .optional()
+  })
+  .strict();
 
 export const GuardrailRuleSchema = z.object({
   id: z.string().min(1),
@@ -140,7 +155,14 @@ export const GuardrailFindingSchema = z.object({
 
 export const AuditEntrySchema = z.object({
   entryId: z.string().min(1),
-  phase: z.enum(["POLICY_LOAD", "RULE_EVAL", "ALLOWLIST_SUPPRESS", "SUMMARY"]),
+  phase: z.enum([
+    "POLICY_LOAD",
+    "RULE_EVAL",
+    "ALLOWLIST_SUPPRESS",
+    "INLINE_SUPPRESS",
+    "ALLOWLIST_EXPIRED",
+    "SUMMARY"
+  ]),
   ruleId: z.string().optional(),
   pack: RulePackIdSchema.optional(),
   outcome: z.enum(["PASS", "FAIL", "SUPPRESSED", "SKIPPED", "INFO"]),

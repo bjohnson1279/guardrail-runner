@@ -19,6 +19,19 @@ export function isOffsetLessIsoTimestamp(value: string): boolean {
   return OFFSET_LESS_ISO_REGEX.test(value);
 }
 
+/** Whether `value` is a real calendar date written as `YYYY-MM-DD`. */
+export function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = Date.parse(`${value}T00:00:00Z`);
+  // Date.parse may roll 2026-02-30 over to March.
+  return !Number.isNaN(parsed) && new Date(parsed).toISOString().startsWith(value);
+}
+
+/** Whether the UTC date of `timestamp` is later than `date` (`YYYY-MM-DD`). */
+export function isAfterIsoDate(timestamp: string, date: string): boolean {
+  return new Date(timestamp).toISOString().slice(0, 10) > date;
+}
+
 export function findOffsetLessIsoTimestampsInText(
   content: string
 ): Array<{ line: number; value: string }> {

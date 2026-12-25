@@ -7,12 +7,13 @@ import type {
   AuditReport,
   GuardrailFinding,
   GuardrailRuleSet,
+  InlineSuppression,
   RepoSnapshot,
   Severity
 } from "../types.js";
-import { matchesPathPattern } from "../utils/pathMatch.js";
+import { matchesPathPattern, normalizeRepoPath } from "../utils/pathMatch.js";
 import { canonicalJson, sha256Hex } from "../utils/sha256.js";
-import { isOffsetAwareIsoTimestamp } from "../utils/timestamp.js";
+import { isAfterIsoDate, isIsoDate, isOffsetAwareIsoTimestamp } from "../utils/timestamp.js";
 import { CoverageFloorEvaluator } from "./CoverageFloorEvaluator.js";
 import { ImportBoundaryEvaluator } from "./ImportBoundaryEvaluator.js";
 import { OffsetIsoGuardEvaluator } from "./OffsetIsoGuardEvaluator.js";
@@ -56,6 +57,22 @@ function matchesAllowlist(finding: GuardrailFinding, entry: AllowlistEntry): boo
     return false;
   }
   return Boolean(entry.ruleId || entry.pathPattern || entry.targetSpecifier);
+}
+
+function matchesInlineSuppression(
+  finding: GuardrailFinding,
+  suppression: InlineSuppression
+): boolean {
+  return (
+    suppression.ruleIds.includes(finding.ruleId) &&
+    (suppression.line === undefined || suppression.line === finding.line) &&
+    normalizeRepoPath(suppression.path) === finding.filePath
+  );
+}
+
+function describeAllowlistEntry(entry: AllowlistEntry): string {
+  const scope = [entry.ruleId, entry.pathPattern, entry.targetSpecifier].filter(Boolean).join(", ");
+  return `Allowlist entry (${scope}; reason: ${entry.reason})`;
 }
 
 export class GuardrailEngine {
@@ -121,6 +138,14 @@ export class GuardrailEngine {
           ruleId: rule.id,
           pack: rule.pack
         });
+      }
+    }
+    for (const { expiresOn } of ruleSet.allowlist) {
+      if (expiresOn !== undefined && !isIsoDate(expiresOn)) {
+        throw new PolicyInvariantError(
+          `Allowlist expiresOn "${expiresOn}" must be a calendar date (YYYY-MM-DD).`,
+          { expiresOn }
+        );
       }
     }
   }
@@ -196,8 +221,14 @@ export class GuardrailEngine {
     const findings: GuardrailFinding[] = [];
     const suppressedFindings: GuardrailFinding[] = [];
 
+    // Expiry is judged at collectedAt, not the current time, to keep evaluation deterministic.
+    const isExpired = (entry: AllowlistEntry): boolean =>
+      entry.expiresOn !== undefined && isAfterIsoDate(snapshot.collectedAt, entry.expiresOn);
+    const liveAllowlist = ruleSet.allowlist.filter((entry) => !isExpired(entry));
+
     for (const finding of rawFindings) {
-      const matchedAllow = ruleSet.allowlist.find((entry) => matchesAllowlist(finding, entry));
+      const matchedAllow = liveAllowlist.find((entry) => matchesAllowlist(finding, entry));
+      const matchedInline = snapshot.suppressions?.find((s) => matchesInlineSuppression(finding, s));
       if (matchedAllow) {
         suppressedFindings.push(finding);
         pushAudit({
@@ -208,9 +239,29 @@ export class GuardrailEngine {
           findingId: finding.findingId,
           detail: `Suppressed finding ${finding.findingId} (${finding.ruleId} at ${finding.filePath}): ${matchedAllow.reason}`
         });
+      } else if (matchedInline) {
+        suppressedFindings.push(finding);
+        pushAudit({
+          phase: "INLINE_SUPPRESS",
+          ruleId: finding.ruleId,
+          pack: finding.pack,
+          outcome: "SUPPRESSED",
+          findingId: finding.findingId,
+          detail: `Suppressed finding ${finding.findingId} (${finding.ruleId} at ${finding.filePath}) by an inline ignore: ${matchedInline.reason}`
+        });
       } else {
         findings.push(finding);
       }
+    }
+
+    for (const entry of ruleSet.allowlist.filter(isExpired)) {
+      const count = findings.filter((finding) => matchesAllowlist(finding, entry)).length;
+      pushAudit({
+        phase: "ALLOWLIST_EXPIRED",
+        ruleId: entry.ruleId,
+        outcome: "INFO",
+        detail: `${describeAllowlistEntry(entry)} expired on ${entry.expiresOn} and matches ${count} active finding${count === 1 ? "" : "s"}.`
+      });
     }
 
     findings.sort(compareFindings);

@@ -69,6 +69,15 @@ export interface RepoMetrics {
   testCount?: number;
 }
 
+/** An exception declared next to the code it covers, such as an ignore comment. */
+export interface InlineSuppression {
+  path: string;
+  /** The line of the findings to suppress; omit it to cover the whole file. */
+  line?: number;
+  ruleIds: string[];
+  reason: string;
+}
+
 export interface RepoSnapshot {
   repoId: string;
   commitSha?: string;
@@ -77,6 +86,7 @@ export interface RepoSnapshot {
   imports: RepoImport[];
   artifacts: RepoArtifact[];
   metrics?: RepoMetrics;
+  suppressions?: InlineSuppression[];
 }
 
 export interface AllowlistEntry {
@@ -84,6 +94,8 @@ export interface AllowlistEntry {
   pathPattern?: string;
   targetSpecifier?: string;
   reason: string;
+  /** Last day (`YYYY-MM-DD`, UTC) on which the entry applies; omit it to never expire. */
+  expiresOn?: string;
 }
 
 export interface GuardrailRule {
@@ -121,7 +133,13 @@ export interface GuardrailFinding {
 
 export interface AuditEntry {
   entryId: string;
-  phase: "POLICY_LOAD" | "RULE_EVAL" | "ALLOWLIST_SUPPRESS" | "SUMMARY";
+  phase:
+    | "POLICY_LOAD"
+    | "RULE_EVAL"
+    | "ALLOWLIST_SUPPRESS"
+    | "INLINE_SUPPRESS"
+    | "ALLOWLIST_EXPIRED"
+    | "SUMMARY";
   ruleId?: string;
   pack?: RulePackId;
   outcome: "PASS" | "FAIL" | "SUPPRESSED" | "SKIPPED" | "INFO";

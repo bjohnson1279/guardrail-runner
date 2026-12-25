@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import type { RepoFile, RepoImport, RepoSnapshot } from "../../domain/index.js";
+import type { InlineSuppression, RepoFile, RepoImport, RepoSnapshot } from "../../domain/index.js";
 import { collectContractArtifacts, isTestPath } from "./contract/contractCollector.js";
+import { scanInlineIgnores } from "./inlineIgnoreScanner.js";
 import { scanJsImports } from "./jsImportScanner.js";
 import { scanPhpImports } from "./phpImportScanner.js";
 
@@ -60,10 +61,12 @@ export function collectSnapshotFromDirectory(
 ): RepoSnapshot {
   const files: RepoFile[] = [];
   const imports: RepoImport[] = [];
+  const suppressions: InlineSuppression[] = [];
   const documents: string[] = [];
   const js = new Map<string, string>();
   const php = new Map<string, string>();
   const collectContract = options.collectContract ?? true;
+  const onWarning = options.onWarning ?? (() => undefined);
 
   const walk = (currentDir: string): void => {
     const entries = readdirSync(currentDir).sort();
@@ -86,6 +89,7 @@ export function collectSnapshotFromDirectory(
             content: options.includeContent ? content : undefined
           });
           imports.push(...extractImportsFromSource(relPath, language, content));
+          suppressions.push(...scanInlineIgnores(relPath, language, content, onWarning));
           if (collectContract && !isTestPath(relPath)) {
             (language === "php" ? php : js).set(relPath, content);
           }
@@ -112,9 +116,10 @@ export function collectSnapshotFromDirectory(
           js,
           php,
           openApiFile: options.openApiFile,
-          onWarning: options.onWarning ?? (() => undefined)
+          onWarning
         })
-      : []
+      : [],
+    suppressions
   };
 }
 

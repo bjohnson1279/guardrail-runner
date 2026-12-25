@@ -1,4 +1,5 @@
 import type { RepoImport } from "../../domain/index.js";
+import type { SourceComment } from "./sourceComment.js";
 
 /**
  * Finds `use` imports (and trait uses) in PHP source without a parser dependency.
@@ -43,7 +44,8 @@ function findHeredocEnd(source: string, bodyStart: number, label: string): numbe
   return match ? match.index + match[0].length : source.length;
 }
 
-export function tokenizePhp(source: string): PhpToken[] {
+/** @param comments receives every comment in the source */
+export function tokenizePhp(source: string, comments: SourceComment[] = []): PhpToken[] {
   const tokens: PhpToken[] = [];
   let pos = 0;
   let line = 1;
@@ -68,10 +70,15 @@ export function tokenizePhp(source: string): PhpToken[] {
       tokens.push({ value: ";", line });
       skipToPhp();
     } else if ((char === "/" && next === "/") || (char === "#" && next !== "[")) {
-      advanceTo(matchAt(LINE_COMMENT_END_REGEX, source, pos)?.index ?? source.length);
+      const end = matchAt(LINE_COMMENT_END_REGEX, source, pos)?.index ?? source.length;
+      comments.push({ text: source.slice(pos + (char === "#" ? 1 : 2), end), line, endLine: line });
+      advanceTo(end);
     } else if (char === "/" && next === "*") {
-      const end = source.indexOf("*/", pos + 2);
-      advanceTo(end === -1 ? source.length : end + 2);
+      const close = source.indexOf("*/", pos + 2);
+      const end = close === -1 ? source.length : close;
+      const start = { text: source.slice(pos + 2, end), line };
+      advanceTo(end + 2);
+      comments.push({ ...start, endLine: line });
     } else if (char === "'" || char === '"' || char === "`") {
       const end = findStringEnd(source, pos);
       const text = source.slice(pos + 1, end - 1);
