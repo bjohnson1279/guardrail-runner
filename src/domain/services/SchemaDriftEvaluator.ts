@@ -5,17 +5,8 @@ import type {
   RepoSnapshot
 } from "../types.js";
 import { normalizeRepoPath } from "../utils/pathMatch.js";
+import { routeLabel, routeMatchKey } from "../utils/routeKey.js";
 import { canonicalJson, sha256Hex } from "../utils/sha256.js";
-
-function normalizeRoutePath(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/\/+$/, "") || "/";
-  // Treat Express/Fastify `:param` and OpenAPI `{param}` as equivalent parameter tokens
-  return trimmed.replace(/:([A-Za-z0-9_]+)/g, "{$1}");
-}
-
-function routeKey(route: OpenApiRouteSpec): string {
-  return `${route.method.toUpperCase()} ${normalizeRoutePath(route.path)}`;
-}
 
 export class SchemaDriftEvaluator {
   public evaluate(snapshot: RepoSnapshot, rules: readonly GuardrailRule[]): GuardrailFinding[] {
@@ -54,7 +45,7 @@ export class SchemaDriftEvaluator {
     for (const oa of openApiArtifacts) {
       const oaPath = normalizeRepoPath(oa.path);
       for (const route of oa.routes) {
-        openApiRoutes.set(routeKey(route), { spec: route, filePath: oaPath });
+        openApiRoutes.set(routeMatchKey(route), { spec: route, filePath: oaPath });
       }
       if (oa.schemas) {
         for (const [schemaName, fields] of Object.entries(oa.schemas)) {
@@ -70,15 +61,16 @@ export class SchemaDriftEvaluator {
     for (const cr of codeRouteArtifacts) {
       const crPath = normalizeRepoPath(cr.path);
       for (const route of cr.routes) {
-        codeRoutes.set(routeKey(route), { spec: route, filePath: crPath });
+        codeRoutes.set(routeMatchKey(route), { spec: route, filePath: crPath });
       }
     }
 
     // SCHEMA-001: Code routes missing from OpenAPI
     const missingInOpenApiRule = ruleMap.get("SCHEMA-001");
     if (missingInOpenApiRule && codeRoutes.size > 0) {
-      for (const [key, entry] of codeRoutes.entries()) {
-        if (!openApiRoutes.has(key)) {
+      for (const [matchKey, entry] of codeRoutes.entries()) {
+        if (!openApiRoutes.has(matchKey)) {
+          const key = routeLabel(entry.spec);
           const findingId = sha256Hex(
             canonicalJson({
               ruleId: missingInOpenApiRule.id,
@@ -94,6 +86,7 @@ export class SchemaDriftEvaluator {
             severity: missingInOpenApiRule.severity,
             message: `Implemented route "${key}" in "${entry.filePath}" is missing from the OpenAPI specification.`,
             filePath: entry.filePath,
+            line: entry.spec.line,
             symbol: key,
             remediation: "Document the route in the OpenAPI specification or remove the stale handler.",
             metadata: { route: key }
@@ -105,8 +98,9 @@ export class SchemaDriftEvaluator {
     // SCHEMA-002: OpenAPI routes missing from code
     const missingInCodeRule = ruleMap.get("SCHEMA-002");
     if (missingInCodeRule && codeRoutes.size > 0) {
-      for (const [key, entry] of openApiRoutes.entries()) {
-        if (!codeRoutes.has(key)) {
+      for (const [matchKey, entry] of openApiRoutes.entries()) {
+        if (!codeRoutes.has(matchKey)) {
+          const key = routeLabel(entry.spec);
           const findingId = sha256Hex(
             canonicalJson({
               ruleId: missingInCodeRule.id,

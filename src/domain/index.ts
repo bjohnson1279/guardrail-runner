@@ -9,3 +9,4 @@ export * from "./services/GuardrailEngine.js";
 export * from "./utils/sha256.js";
 export * from "./utils/timestamp.js";
 export * from "./utils/pathMatch.js";
+export * from "./utils/routeKey.js";

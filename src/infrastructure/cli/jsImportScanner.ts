@@ -8,11 +8,15 @@ import type { RepoImport } from "../../domain/index.js";
  * (JSX text, a regex literal after `)` or `}`) degrades to punctuation instead of an error.
  */
 
-interface Token {
+export interface JsToken {
   type: "word" | "string" | "punct";
   /** The text; for strings, the raw characters between the quotes. */
   value: string;
   line: number;
+  /** The token is a regex literal, which is typed as a string. */
+  regex?: boolean;
+  /** On the `${` and closing backtick of a template: the template text just before it. */
+  templateText?: string;
 }
 
 type JsImport = Pick<RepoImport, "targetSpecifier" | "line" | "kind">;
@@ -53,7 +57,7 @@ function findStringEnd(source: string, start: number): number {
   return -1;
 }
 
-function startsRegexLiteral(previous: Token | undefined): boolean {
+function startsRegexLiteral(previous: JsToken | undefined): boolean {
   if (!previous) return true;
   if (previous.type === "string") return false;
   if (previous.type === "word") return WORDS_BEFORE_REGEX.has(previous.value);
@@ -61,15 +65,15 @@ function startsRegexLiteral(previous: Token | undefined): boolean {
   return ![")", "]", "}", "<"].includes(previous.value);
 }
 
-function tokenize(source: string): Token[] {
-  const tokens: Token[] = [];
+export function tokenizeJs(source: string): JsToken[] {
+  const tokens: JsToken[] = [];
   // Open template literals. `braceDepth` counts braces inside the current `${...}`.
   const templates: { start: number; line: number; tokenCount: number; braceDepth: number }[] = [];
   let pos = source.startsWith("#!") ? Math.max(source.indexOf("\n"), 0) : 0;
   let line = 1;
 
-  const push = (type: Token["type"], value: string): void => {
-    tokens.push({ type, value, line });
+  const push = (type: JsToken["type"], value: string, extra: Partial<JsToken> = {}): void => {
+    tokens.push({ type, value, line, ...extra });
   };
   const advanceTo = (end: number): void => {
     for (; pos < end; pos++) if (source[pos] === "\n") line++;
@@ -89,11 +93,11 @@ function tokenize(source: string): Token[] {
         // No substitutions, so this is a plain string.
         tokens.push({ type: "string", value: source.slice(pos, i), line });
       } else {
-        push("punct", "`");
+        push("punct", "`", { templateText: source.slice(pos, i) });
       }
       advanceTo(i + 1);
     } else {
-      push("punct", "${");
+      push("punct", "${", { templateText: source.slice(pos, i) });
       template.braceDepth = 0;
       advanceTo(i + 2);
     }
@@ -156,7 +160,7 @@ function tokenize(source: string): Token[] {
       const literal = REGEX_LITERAL_REGEX.exec(source);
       if (literal) {
         // Stands in for a value, so a following `/` is a division.
-        push("string", literal[0]);
+        push("string", literal[0], { regex: true });
         pos += literal[0].length;
         continue;
       }
@@ -170,7 +174,7 @@ function tokenize(source: string): Token[] {
 }
 
 export function scanJsImports(source: string): JsImport[] {
-  const tokens = tokenize(source);
+  const tokens = tokenizeJs(source);
   const imports: JsImport[] = [];
 
   const is = (index: number, value: string): boolean =>
