@@ -18,7 +18,36 @@ Deterministic codebase guardrail and policy evaluation engine built with Domain-
 npm run typecheck
 npm test
 npm run build
+npm start
 ```
+
+## Deployment Targets
+
+`guardrail-runner` supports four deployment/usage targets from a single zero-I/O domain core:
+
+1. **Importable TypeScript/ESM Library** (zero HTTP dependencies pulled in):
+   ```ts
+   import { GuardrailEngine, getBuiltInRuleSet } from "guardrail-runner";
+   import { RepoSnapshotSchema } from "guardrail-runner/schemas";
+   ```
+   The Fastify factory is also available via `import { buildApp } from "guardrail-runner/api"`.
+
+2. **Standalone Node.js Server**:
+   ```bash
+   npm run build
+   GUARDRAIL_API_KEYS="$(openssl rand -hex 32)" HOST=0.0.0.0 PORT=3000 npm start
+   ```
+   A non-loopback `HOST` requires `GUARDRAIL_API_KEYS` (see [HTTP API Endpoints](#http-api-endpoints)).
+   Set `ENABLE_DOCS=false` to disable Swagger UI (`/docs`).
+
+3. **Docker Container**:
+   ```bash
+   docker build -t guardrail-runner .
+   docker run -p 3000:3000 -e GUARDRAIL_API_KEYS="$(openssl rand -hex 32)" guardrail-runner
+   ```
+
+4. **AWS Lambda**:
+   Deploy the compiled package with handler `dist/lambda.handler` (uses `@fastify/aws-lambda` with `enableDocs: false` and caches the initialized Fastify proxy across warm invocations). Set `GUARDRAIL_API_KEYS` in the function's environment: the handler refuses to start without it.
 
 ## CLI Usage
 

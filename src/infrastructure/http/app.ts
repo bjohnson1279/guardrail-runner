@@ -16,11 +16,15 @@ import { buildProblemDetails } from "./problemDetails.js";
 import { batchBody, diffBody, runAuditBody } from "./requestSchemas.js";
 import { VERSION } from "../version.js";
 
-export interface BuildServerOptions {
+export interface BuildAppOptions {
   logger?: boolean;
   /** Keys accepted as bearer tokens. Omit it to run without authentication. */
   apiKeys?: readonly string[];
+  /** Serve the OpenAPI document and Swagger UI at /docs. Defaults to ENABLE_DOCS !== "false". */
+  enableDocs?: boolean;
 }
+
+export type BuildServerOptions = BuildAppOptions;
 
 const CLIENT_ERRORS: Record<number, { slug: string; title: string; code: string }> = {
   400: { slug: "bad-request", title: "Bad Request", code: "BAD_REQUEST" },
@@ -32,41 +36,44 @@ const CLIENT_ERRORS: Record<number, { slug: string; title: string; code: string 
   }
 };
 
-export async function buildServer(options: BuildServerOptions = {}): Promise<FastifyInstance> {
+export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const authenticate = options.apiKeys ? requireApiKey(options.apiKeys) : undefined;
   const security = authenticate ? { security: [{ apiKey: [] }] } : {};
+  const enableDocs = options.enableDocs ?? process.env.ENABLE_DOCS !== "false";
 
   const app = Fastify({
     logger: options.logger ?? false
   });
 
-  await app.register(swagger, {
-    openapi: {
-      openapi: "3.1.0",
-      info: {
-        title: "guardrail-runner API",
-        description:
-          "Deterministic codebase guardrail and policy evaluation engine (stateless DDD architecture).",
-        version: VERSION
-      },
-      tags: [
-        { name: "system", description: "Health and metadata endpoints" },
-        { name: "rulesets", description: "Declarative guardrail rule packs" },
-        { name: "audits", description: "Single, batch, and diff guardrail evaluations" }
-      ],
-      ...(authenticate
-        ? { components: { securitySchemes: { apiKey: { type: "http", scheme: "bearer" } } } }
-        : {})
-    }
-  });
+  if (enableDocs) {
+    await app.register(swagger, {
+      openapi: {
+        openapi: "3.1.0",
+        info: {
+          title: "guardrail-runner API",
+          description:
+            "Deterministic codebase guardrail and policy evaluation engine (stateless DDD architecture).",
+          version: VERSION
+        },
+        tags: [
+          { name: "system", description: "Health and metadata endpoints" },
+          { name: "rulesets", description: "Declarative guardrail rule packs" },
+          { name: "audits", description: "Single, batch, and diff guardrail evaluations" }
+        ],
+        ...(authenticate
+          ? { components: { securitySchemes: { apiKey: { type: "http", scheme: "bearer" } } } }
+          : {})
+      }
+    });
 
-  await app.register(swaggerUi, {
-    routePrefix: "/docs",
-    uiConfig: {
-      docExpansion: "list",
-      deepLinking: false
-    }
-  });
+    await app.register(swaggerUi, {
+      routePrefix: "/docs",
+      uiConfig: {
+        docExpansion: "list",
+        deepLinking: false
+      }
+    });
+  }
 
   const runAuditUseCase = new RunGuardrailAuditUseCase();
   const batchUseCase = new EvaluateBatchReposUseCase();
@@ -263,3 +270,5 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
 
   return app;
 }
+
+export const buildServer = buildApp;
