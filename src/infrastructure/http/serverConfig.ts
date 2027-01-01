@@ -31,6 +31,17 @@ function parseApiKeys(raw: string): string[] {
   return keys;
 }
 
+/**
+ * Reads `GUARDRAIL_API_KEYS` for targets with no loopback-only mode, such as AWS Lambda,
+ * and throws rather than expose an open API.
+ */
+export function readRequiredApiKeys(env: NodeJS.ProcessEnv): string[] {
+  if (env.GUARDRAIL_API_KEYS === undefined) {
+    throw new Error("Set GUARDRAIL_API_KEYS: this target always requires authentication.");
+  }
+  return parseApiKeys(env.GUARDRAIL_API_KEYS);
+}
+
 /** Reads `PORT`, `HOST` and `GUARDRAIL_API_KEYS`, and throws rather than expose an open API. */
 export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
   const host = env.HOST ?? "127.0.0.1";
