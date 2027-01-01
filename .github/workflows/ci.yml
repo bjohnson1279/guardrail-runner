@@ -6,34 +6,27 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  ci:
+    uses: bjohnson1279/ci-workflows/.github/workflows/node-ci.yml@v1
+    with:
+      docker: true
+
+  # The branch protection on main requires a check with this name.
   verify:
+    name: verify (24.x)
+    needs: ci
+    if: always()
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [24.x]
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Test
-        run: npm test
-
-      - name: Build
-        run: npm run build
+      - run: test "${{ needs.ci.result }}" = success
 
   package:
     name: Install the packed tarball
