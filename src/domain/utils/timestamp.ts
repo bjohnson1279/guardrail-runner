@@ -40,8 +40,7 @@ export function findOffsetLessIsoTimestampsInText(
   for (let i = 0; i < lines.length; i++) {
     const lineText = lines[i] ?? "";
     EMBEDDED_ISO_DATETIME_REGEX.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = EMBEDDED_ISO_DATETIME_REGEX.exec(lineText)) !== null) {
+    for (const match of lineText.matchAll(EMBEDDED_ISO_DATETIME_REGEX)) {
       const candidate = match[1];
       if (candidate && isOffsetLessIsoTimestamp(candidate)) {
         results.push({ line: i + 1, value: candidate });
